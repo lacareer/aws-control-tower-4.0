@@ -1,0 +1,333 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Chukky-CT Module 05 — Detective Controls (AWS Config Rules).
+  Detects non-compliant resources after they are created.
+  Deployed as organization-wide Config rules from the management account.
+
+###############################################################################
+# PARAMETERS
+###############################################################################
+Parameters:
+  RequiredTagKeys:
+    Type: CommaDelimitedList
+    Default: "Project,Environment,CostCenter"
+    Description: Tags that must be present on resources
+
+  MaxAccessKeyAgeDays:
+    Type: Number
+    Default: 90
+    Description: Maximum age in days for IAM access keys
+
+  MaxPasswordAgeDays:
+    Type: Number
+    Default: 90
+    Description: Maximum age for IAM passwords
+
+###############################################################################
+# RESOURCES
+###############################################################################
+Resources:
+
+  #---------------------------------------------------------------------------
+  # Detective Control 1: S3 Buckets Must Have Encryption Enabled
+  #---------------------------------------------------------------------------
+  S3BucketEncryptionRule:
+    Type: AWS::Config::OrganizationConfigRule
+    Properties:
+      OrganizationConfigRuleName: chukky-ct-s3-bucket-encryption
+      OrganizationManagedRuleMetadata:
+        RuleIdentifier: S3_BUCKET_SERVER_SIDE_ENCRYPTION_ENABLED
+        Description: Checks that S3 buckets have server-side encryption enabled
+        InputParameters: {}
+        MaximumExecutionFrequency: TwentyFour_Hours
+
+  #---------------------------------------------------------------------------
+  # Detective Control 2: S3 Buckets Must Block Public Access
+  #---------------------------------------------------------------------------
+  S3BucketPublicAccessRule:
+    Type: AWS::Config::OrganizationConfigRule
+    Properties:
+      OrganizationConfigRuleName: chukky-ct-s3-public-access-blocked
+      OrganizationManagedRuleMetadata:
+        RuleIdentifier: S3_BUCKET_PUBLIC_READ_PROHIBITED
+        Description: Checks that S3 buckets do not allow public read access
+        MaximumExecutionFrequency: TwentyFour_Hours
+
+  S3BucketPublicWriteRule:
+    Type: AWS::Config::OrganizationConfigRule
+    Properties:
+      OrganizationConfigRuleName: chukky-ct-s3-public-write-prohibited
+      OrganizationManagedRuleMetadata:
+        RuleIdentifier: S3_BUCKET_PUBLIC_WRITE_PROHIBITED
+        Description: Checks that S3 buckets do not allow public write access
+        MaximumExecutionFrequency: TwentyFour_Hours
+
+  #---------------------------------------------------------------------------
+  # Detective Control 3: EBS Volumes Must Be Encrypted
+  #---------------------------------------------------------------------------
+  EBSEncryptionRule:
+    Type: AWS::Config::OrganizationConfigRule
+    Properties:
+      OrganizationConfigRuleName: chukky-ct-ebs-encryption-enabled
+      OrganizationManagedRuleMetadata:
+        RuleIdentifier: ENCRYPTED_VOLUMES
+        Description: Checks that all EBS volumes are encrypted
+
+  #---------------------------------------------------------------------------
+  # Detective Control 4: RDS Instances Must Be Encrypted
+  #---------------------------------------------------------------------------
+  RDSEncryptionRule:
+    Type: AWS::Config::OrganizationConfigRule
+    Properties:
+      OrganizationConfigRuleName: chukky-ct-rds-encryption-enabled
+      OrganizationManagedRuleMetadata:
+        RuleIdentifier: RDS_STORAGE_ENCRYPTED
+        Description: Checks that RDS DB instances have storage encryption enabled
+
+  #---------------------------------------------------------------------------
+  # Detective Control 5: RDS Must Not Be Publicly Accessible
+  #---------------------------------------------------------------------------
+  RDSPublicAccessRule:
+    Type: AWS::Config::OrganizationConfigRule
+    Properties:
+      OrganizationConfigRuleName: chukky-ct-rds-not-public
+      OrganizationManagedRuleMetadata:
+        RuleIdentifier: RDS_INSTANCE_PUBLIC_ACCESS_CHECK
+        Description: Checks that RDS instances are not publicly accessible
+
+  #---------------------------------------------------------------------------
+  # Detective Control 6: CloudTrail Must Be Enabled
+  #---------------------------------------------------------------------------
+  CloudTrailEnabledRule:
+    Type: AWS::Config::OrganizationConfigRule
+    Properties:
+      OrganizationConfigRuleName: chukky-ct-cloudtrail-enabled
+      OrganizationManagedRuleMetadata:
+        RuleIdentifier: CLOUD_TRAIL_ENABLED
+        Description: Checks that CloudTrail is enabled in the account
+        MaximumExecutionFrequency: TwentyFour_Hours
+
+  #---------------------------------------------------------------------------
+  # Detective Control 7: CloudTrail Log Validation Enabled
+  #---------------------------------------------------------------------------
+  CloudTrailLogValidationRule:
+    Type: AWS::Config::OrganizationConfigRule
+    Properties:
+      OrganizationConfigRuleName: chukky-ct-cloudtrail-log-validation
+      OrganizationManagedRuleMetadata:
+        RuleIdentifier: CLOUD_TRAIL_LOG_FILE_VALIDATION_ENABLED
+        Description: Checks that CloudTrail log file validation is enabled
+        MaximumExecutionFrequency: TwentyFour_Hours
+
+  #---------------------------------------------------------------------------
+  # Detective Control 8: VPC Flow Logs Enabled
+  #---------------------------------------------------------------------------
+  VPCFlowLogsRule:
+    Type: AWS::Config::OrganizationConfigRule
+    Properties:
+      OrganizationConfigRuleName: chukky-ct-vpc-flow-logs-enabled
+      OrganizationManagedRuleMetadata:
+        RuleIdentifier: VPC_FLOW_LOGS_ENABLED
+        Description: Checks that VPC flow logs are enabled on all VPCs
+        MaximumExecutionFrequency: TwentyFour_Hours
+
+  #---------------------------------------------------------------------------
+  # Detective Control 9: IAM Access Key Rotation
+  #---------------------------------------------------------------------------
+  AccessKeyRotationRule:
+    Type: AWS::Config::OrganizationConfigRule
+    Properties:
+      OrganizationConfigRuleName: chukky-ct-access-key-rotation
+      OrganizationManagedRuleMetadata:
+        RuleIdentifier: ACCESS_KEYS_ROTATED
+        Description: !Sub "Checks that IAM access keys are rotated within ${MaxAccessKeyAgeDays} days"
+        InputParameters:
+          maxAccessKeyAge: !Ref MaxAccessKeyAgeDays
+        MaximumExecutionFrequency: TwentyFour_Hours
+
+  #---------------------------------------------------------------------------
+  # Detective Control 10: IAM Password Policy
+  #---------------------------------------------------------------------------
+  IAMPasswordPolicyRule:
+    Type: AWS::Config::OrganizationConfigRule
+    Properties:
+      OrganizationConfigRuleName: chukky-ct-iam-password-policy
+      OrganizationManagedRuleMetadata:
+        RuleIdentifier: IAM_PASSWORD_POLICY
+        Description: Checks the IAM password policy meets requirements
+        InputParameters:
+          RequireUppercaseCharacters: "true"
+          RequireLowercaseCharacters: "true"
+          RequireSymbols: "true"
+          RequireNumbers: "true"
+          MinimumPasswordLength: "14"
+          PasswordReusePrevention: "24"
+          MaxPasswordAge: !Ref MaxPasswordAgeDays
+        MaximumExecutionFrequency: TwentyFour_Hours
+
+  #---------------------------------------------------------------------------
+  # Detective Control 11: MFA Enabled for Root Account
+  #---------------------------------------------------------------------------
+  RootMFARule:
+    Type: AWS::Config::OrganizationConfigRule
+    Properties:
+      OrganizationConfigRuleName: chukky-ct-root-mfa-enabled
+      OrganizationManagedRuleMetadata:
+        RuleIdentifier: ROOT_ACCOUNT_MFA_ENABLED
+        Description: Checks that the root account has MFA enabled
+        MaximumExecutionFrequency: TwentyFour_Hours
+
+  #---------------------------------------------------------------------------
+  # Detective Control 12: Security Groups — No Unrestricted SSH
+  #---------------------------------------------------------------------------
+  NoUnrestrictedSSHRule:
+    Type: AWS::Config::OrganizationConfigRule
+    Properties:
+      OrganizationConfigRuleName: chukky-ct-restricted-ssh
+      OrganizationManagedRuleMetadata:
+        RuleIdentifier: INCOMING_SSH_DISABLED
+        Description: Checks that security groups do not allow unrestricted SSH
+
+  #---------------------------------------------------------------------------
+  # Detective Control 13: Lambda Functions Not Publicly Accessible
+  #---------------------------------------------------------------------------
+  LambdaPublicAccessRule:
+    Type: AWS::Config::OrganizationConfigRule
+    Properties:
+      OrganizationConfigRuleName: chukky-ct-lambda-not-public
+      OrganizationManagedRuleMetadata:
+        RuleIdentifier: LAMBDA_FUNCTION_PUBLIC_ACCESS_PROHIBITED
+        Description: Checks that Lambda functions are not publicly accessible
+
+  #---------------------------------------------------------------------------
+  # Detective Control 14: Required Tags
+  # Custom organization Config rule using Lambda
+  #---------------------------------------------------------------------------
+  RequiredTagsRule:
+    Type: AWS::Config::OrganizationConfigRule
+    Properties:
+      OrganizationConfigRuleName: chukky-ct-required-tags
+      OrganizationManagedRuleMetadata:
+        RuleIdentifier: REQUIRED_TAGS
+        Description: Checks that required tags are present on resources
+        InputParameters:
+          tag1Key: "Project"
+          tag2Key: "Environment"
+          tag3Key: "CostCenter"
+
+  #---------------------------------------------------------------------------
+  # Detective Control 15: GuardDuty Enabled
+  #---------------------------------------------------------------------------
+  GuardDutyEnabledRule:
+    Type: AWS::Config::OrganizationConfigRule
+    Properties:
+      OrganizationConfigRuleName: chukky-ct-guardduty-enabled
+      OrganizationManagedRuleMetadata:
+        RuleIdentifier: GUARDDUTY_ENABLED_CENTRALIZED
+        Description: Checks that Amazon GuardDuty is enabled
+        MaximumExecutionFrequency: TwentyFour_Hours
+
+  #---------------------------------------------------------------------------
+  # Conformance Pack — groups related detective controls
+  #---------------------------------------------------------------------------
+  SecurityBaselineConformancePack:
+    Type: AWS::Config::OrganizationConformancePack
+    Properties:
+      OrganizationConformancePackName: chukky-ct-security-baseline
+      DeliveryS3Bucket: !ImportValue chukky-ct-baseline-template-bucket
+      TemplateBody: |
+        Resources:
+          S3BucketVersioning:
+            Type: AWS::Config::ConfigRule
+            Properties:
+              ConfigRuleName: chukky-ct-s3-versioning
+              Source:
+                Owner: AWS
+                SourceIdentifier: S3_BUCKET_VERSIONING_ENABLED
+          S3BucketLogging:
+            Type: AWS::Config::ConfigRule
+            Properties:
+              ConfigRuleName: chukky-ct-s3-logging
+              Source:
+                Owner: AWS
+                SourceIdentifier: S3_BUCKET_LOGGING_ENABLED
+          EC2InstanceNoPublicIP:
+            Type: AWS::Config::ConfigRule
+            Properties:
+              ConfigRuleName: chukky-ct-ec2-no-public-ip
+              Source:
+                Owner: AWS
+                SourceIdentifier: EC2_INSTANCE_NO_PUBLIC_IP
+          ALBHTTPSOnly:
+            Type: AWS::Config::ConfigRule
+            Properties:
+              ConfigRuleName: chukky-ct-alb-https-only
+              Source:
+                Owner: AWS
+                SourceIdentifier: ALB_HTTP_TO_HTTPS_REDIRECTION_CHECK
+              MaximumExecutionFrequency: TwentyFour_Hours
+
+  #---------------------------------------------------------------------------
+  # Auto-Remediation: Enable S3 encryption automatically
+  #---------------------------------------------------------------------------
+  S3EncryptionRemediationRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: chukky-ct-s3-encryption-remediation
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ssm.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: S3EncryptionRemediation
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:PutEncryptionConfiguration
+                  - s3:GetEncryptionConfiguration
+                Resource: "*"
+
+  S3EncryptionRemediation:
+    Type: AWS::Config::RemediationConfiguration
+    DependsOn: S3BucketEncryptionRule
+    Properties:
+      ConfigRuleName: chukky-ct-s3-bucket-encryption
+      TargetType: SSM_DOCUMENT
+      TargetId: AWS-EnableS3BucketEncryption
+      TargetVersion: "1"
+      Parameters:
+        BucketName:
+          ResourceValue:
+            Value: RESOURCE_ID
+        SSEAlgorithm:
+          StaticValue:
+            Values:
+              - "aws:kms"
+        AutomationAssumeRole:
+          StaticValue:
+            Values:
+              - !GetAtt S3EncryptionRemediationRole.Arn
+      Automatic: true
+      MaximumAutomaticAttempts: 3
+      RetryAttemptSeconds: 60
+
+###############################################################################
+# OUTPUTS
+###############################################################################
+Outputs:
+  S3EncryptionRuleArn:
+    Description: S3 Encryption Config Rule ARN
+    Value: !Ref S3BucketEncryptionRule
+
+  ConformancePackName:
+    Description: Security Baseline Conformance Pack
+    Value: !Ref SecurityBaselineConformancePack
+
+  DetectiveControlsCount:
+    Description: Number of detective controls deployed
+    Value: "15"

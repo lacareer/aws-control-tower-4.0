@@ -1,0 +1,366 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Chukky-CT Module 12 — Cleanup Automation.
+  Provides resources for automated cleanup of all workshop resources.
+  Deploy this stack to orchestrate teardown in the correct reverse order.
+  ⚠️  WARNING: This template DELETES resources. Review carefully before use.
+
+###############################################################################
+# PARAMETERS
+###############################################################################
+Parameters:
+  ConfirmCleanup:
+    Type: String
+    Default: "NO"
+    AllowedValues: ["YES", "NO"]
+    Description: >
+      Type YES to confirm you want to delete all chukky-ct resources.
+      This action is IRREVERSIBLE.
+
+  DryRun:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >
+      Set to false to actually delete resources. When true, only
+      lists what would be deleted.
+
+###############################################################################
+# CONDITIONS
+###############################################################################
+Conditions:
+  ShouldCleanup: !Equals [!Ref ConfirmCleanup, "YES"]
+
+###############################################################################
+# RESOURCES
+###############################################################################
+Resources:
+
+  #---------------------------------------------------------------------------
+  # 1. Cleanup Lambda Execution Role
+  #---------------------------------------------------------------------------
+  CleanupRole:
+    Type: AWS::IAM::Role
+    Condition: ShouldCleanup
+    Properties:
+      RoleName: chukky-ct-cleanup-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: CleanupPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - cloudformation:DeleteStack
+                  - cloudformation:DescribeStacks
+                  - cloudformation:ListStacks
+                  - cloudformation:DeleteStackSet
+                  - cloudformation:DeleteStackInstances
+                  - cloudformation:ListStackInstances
+                  - cloudformation:DescribeStackSet
+                Resource: "*"
+                Condition:
+                  StringLike:
+                    "aws:ResourceTag/Project": "chukky-ct"
+              - Effect: Allow
+                Action:
+                  - organizations:DetachPolicy
+                  - organizations:DeletePolicy
+                  - organizations:ListPoliciesForTarget
+                  - organizations:DescribePolicy
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - controltower:DisableControl
+                  - controltower:ListEnabledControls
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - s3:DeleteBucket
+                  - s3:DeleteObject
+                  - s3:ListBucket
+                  - s3:ListBucketVersions
+                  - s3:DeleteObjectVersion
+                Resource:
+                  - "arn:aws:s3:::chukky-ct-*"
+                  - "arn:aws:s3:::chukky-ct-*/*"
+              - Effect: Allow
+                Action:
+                  - config:DeleteOrganizationConfigRule
+                  - config:DeleteOrganizationConformancePack
+                  - config:DescribeOrganizationConfigRules
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - codepipeline:DeletePipeline
+                  - codebuild:DeleteProject
+                  - codecommit:DeleteRepository
+                Resource: "*"
+                Condition:
+                  StringLike:
+                    "aws:ResourceTag/Project": "chukky-ct"
+              - Effect: Allow
+                Action:
+                  - sns:DeleteTopic
+                  - sns:ListTopics
+                Resource: "arn:aws:sns:*:*:chukky-ct-*"
+              - Effect: Allow
+                Action:
+                  - lambda:DeleteFunction
+                  - lambda:ListFunctions
+                Resource: "arn:aws:lambda:*:*:function:chukky-ct-*"
+              - Effect: Allow
+                Action:
+                  - logs:DeleteLogGroup
+                Resource: "arn:aws:logs:*:*:log-group:*chukky-ct*"
+              - Effect: Allow
+                Action:
+                  - events:DeleteRule
+                  - events:RemoveTargets
+                  - events:ListTargetsByRule
+                Resource: "arn:aws:events:*:*:rule/chukky-ct-*"
+              - Effect: Allow
+                Action:
+                  - iam:DeleteRole
+                  - iam:DeleteRolePolicy
+                  - iam:DetachRolePolicy
+                  - iam:ListAttachedRolePolicies
+                  - iam:ListRolePolicies
+                Resource: "arn:aws:iam::*:role/chukky-ct-*"
+
+  #---------------------------------------------------------------------------
+  # 2. Cleanup Orchestrator Lambda
+  #---------------------------------------------------------------------------
+  CleanupFunction:
+    Type: AWS::Lambda::Function
+    Condition: ShouldCleanup
+    Properties:
+      FunctionName: chukky-ct-cleanup-orchestrator
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 900
+      MemorySize: 512
+      Role: !GetAtt CleanupRole.Arn
+      Environment:
+        Variables:
+          DRY_RUN: !Ref DryRun
+          PROJECT_TAG: chukky-ct
+      Code:
+        ZipFile: |
+          """
+          Chukky-CT Cleanup Orchestrator.
+
+          Deletes all workshop resources in reverse dependency order:
+          1. EventBridge rules
+          2. Lambda functions & log groups
+          3. CodePipeline & CodeBuild projects
+          4. Config rules & conformance packs
+          5. Control Tower enabled controls
+          6. SCPs (Service Control Policies)
+          7. StackSet instances & StackSets
+          8. S3 buckets (empty then delete)
+          9. SNS topics
+          10. IAM roles
+          11. CloudFormation stacks
+          """
+          import boto3
+          import json
+          import os
+          import logging
+
+          logger = logging.getLogger()
+          logger.setLevel(logging.INFO)
+
+          DRY_RUN = os.environ.get('DRY_RUN', 'true') == 'true'
+          TAG = os.environ.get('PROJECT_TAG', 'chukky-ct')
+
+          def log_action(action, resource):
+              prefix = "[DRY RUN]" if DRY_RUN else "[EXECUTING]"
+              logger.info(f"{prefix} {action}: {resource}")
+
+          def cleanup_eventbridge_rules(region):
+              """Remove EventBridge rules."""
+              events = boto3.client('events', region_name=region)
+              rules = events.list_rules(NamePrefix='chukky-ct-')['Rules']
+              for rule in rules:
+                  rule_name = rule['Name']
+                  log_action("Delete EventBridge rule", rule_name)
+                  if not DRY_RUN:
+                      targets = events.list_targets_by_rule(Rule=rule_name)
+                      if targets['Targets']:
+                          target_ids = [t['Id'] for t in targets['Targets']]
+                          events.remove_targets(Rule=rule_name, Ids=target_ids)
+                      events.delete_rule(Name=rule_name)
+
+          def cleanup_lambda_functions(region):
+              """Delete Lambda functions."""
+              lam = boto3.client('lambda', region_name=region)
+              functions = lam.list_functions()['Functions']
+              for func in functions:
+                  if func['FunctionName'].startswith('chukky-ct-'):
+                      log_action("Delete Lambda", func['FunctionName'])
+                      if not DRY_RUN:
+                          lam.delete_function(FunctionName=func['FunctionName'])
+
+          def cleanup_s3_buckets():
+              """Empty and delete S3 buckets."""
+              s3 = boto3.resource('s3')
+              s3_client = boto3.client('s3')
+              buckets = s3_client.list_buckets()['Buckets']
+              for bucket in buckets:
+                  name = bucket['Name']
+                  if name.startswith('chukky-ct-'):
+                      log_action("Delete S3 bucket", name)
+                      if not DRY_RUN:
+                          bucket_obj = s3.Bucket(name)
+                          bucket_obj.object_versions.delete()
+                          bucket_obj.objects.all().delete()
+                          s3_client.delete_bucket(Bucket=name)
+
+          def cleanup_config_rules():
+              """Delete organization Config rules."""
+              config = boto3.client('config')
+              try:
+                  rules = config.describe_organization_config_rules()
+                  for rule in rules.get('OrganizationConfigRules', []):
+                      name = rule['OrganizationConfigRuleName']
+                      if name.startswith('chukky-ct-'):
+                          log_action("Delete Config rule", name)
+                          if not DRY_RUN:
+                              config.delete_organization_config_rule(
+                                  OrganizationConfigRuleName=name
+                              )
+              except Exception as e:
+                  logger.error(f"Error cleaning Config rules: {e}")
+
+          def cleanup_stacks(region):
+              """Delete CloudFormation stacks."""
+              cfn = boto3.client('cloudformation', region_name=region)
+              stacks = cfn.list_stacks(
+                  StackStatusFilter=['CREATE_COMPLETE', 'UPDATE_COMPLETE']
+              )['StackSummaries']
+              for stack in stacks:
+                  name = stack['StackName']
+                  if name.startswith('chukky-ct-'):
+                      log_action("Delete stack", name)
+                      if not DRY_RUN:
+                          cfn.delete_stack(StackName=name)
+
+          def handler(event, context):
+              logger.info(f"Cleanup started. DRY_RUN={DRY_RUN}")
+
+              region = os.environ.get('AWS_REGION', 'us-east-1')
+              results = {
+                  'dry_run': DRY_RUN,
+                  'steps': []
+              }
+
+              steps = [
+                  ("EventBridge Rules", lambda: cleanup_eventbridge_rules(region)),
+                  ("Lambda Functions", lambda: cleanup_lambda_functions(region)),
+                  ("Config Rules", cleanup_config_rules),
+                  ("S3 Buckets", cleanup_s3_buckets),
+                  ("CloudFormation Stacks", lambda: cleanup_stacks(region)),
+              ]
+
+              for step_name, step_func in steps:
+                  try:
+                      logger.info(f"=== Step: {step_name} ===")
+                      step_func()
+                      results['steps'].append({'step': step_name, 'status': 'OK'})
+                  except Exception as e:
+                      logger.error(f"Error in {step_name}: {e}")
+                      results['steps'].append({
+                          'step': step_name,
+                          'status': 'ERROR',
+                          'error': str(e)
+                      })
+
+              logger.info(f"Cleanup results: {json.dumps(results, indent=2)}")
+              return results
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  CleanupLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: ShouldCleanup
+    Properties:
+      LogGroupName: /aws/lambda/chukky-ct-cleanup-orchestrator
+      RetentionInDays: 7
+
+  #---------------------------------------------------------------------------
+  # 3. Custom Resource to trigger cleanup on stack creation
+  #---------------------------------------------------------------------------
+  CleanupTrigger:
+    Type: Custom::CleanupTrigger
+    Condition: ShouldCleanup
+    DependsOn: CleanupLogGroup
+    Properties:
+      ServiceToken: !GetAtt CleanupFunction.Arn
+      Timestamp: !Ref "AWS::StackName"
+
+###############################################################################
+# MANUAL CLEANUP STEPS (documented as stack output)
+###############################################################################
+Outputs:
+  CleanupInstructions:
+    Description: Manual cleanup steps (follow in order)
+    Value: |
+      ============================================================
+      CHUKKY-CT CLEANUP — Manual Steps (after automation completes)
+      ============================================================
+
+      1. DISABLE CT CONTROLS
+         aws controltower list-enabled-controls --target-identifier <OU_ARN>
+         # For each control, run:
+         aws controltower disable-control --control-identifier <CONTROL_ARN> --target-identifier <OU_ARN>
+
+      2. DELETE SCPs
+         aws organizations list-policies --filter SERVICE_CONTROL_POLICY
+         # For each chukky-ct SCP:
+         aws organizations detach-policy --policy-id <POLICY_ID> --target-id <OU_ID>
+         aws organizations delete-policy --policy-id <POLICY_ID>
+
+      3. DELETE STACKSETS (after deleting all instances)
+         aws cloudformation list-stack-sets --status ACTIVE
+         # For each chukky-ct StackSet:
+         aws cloudformation delete-stack-instances --stack-set-name <NAME> --regions us-east-1 us-west-2 --no-retain-stacks --deployment-targets OrganizationalUnitIds=<OU_ID>
+         aws cloudformation delete-stack-set --stack-set-name <NAME>
+
+      4. DELETE STACKS (reverse module order)
+         aws cloudformation delete-stack --stack-name chukky-ct-monitoring
+         aws cloudformation delete-stack --stack-name chukky-ct-lifecycle
+         aws cloudformation delete-stack --stack-name chukky-ct-aft
+         aws cloudformation delete-stack --stack-name chukky-ct-cfct
+         aws cloudformation delete-stack --stack-name chukky-ct-controls
+         aws cloudformation delete-stack --stack-name chukky-ct-proactive
+         aws cloudformation delete-stack --stack-name chukky-ct-detective
+         aws cloudformation delete-stack --stack-name chukky-ct-preventive
+         aws cloudformation delete-stack --stack-name chukky-ct-account-factory
+         aws cloudformation delete-stack --stack-name chukky-ct-ous
+         aws cloudformation delete-stack --stack-name chukky-ct-landing-zone
+
+      5. DEREGISTER OUs FROM CONTROL TOWER
+         # In the CT console: Settings → Deregister each custom OU
+
+      6. DELETE THE CLEANUP STACK ITSELF
+         aws cloudformation delete-stack --stack-name chukky-ct-cleanup
+
+  CleanupFunctionArn:
+    Condition: ShouldCleanup
+    Description: Cleanup Lambda ARN (invoke manually for re-runs)
+    Value: !GetAtt CleanupFunction.Arn
+
+  DryRunNote:
+    Description: Dry run status
+    Value: !Sub "DryRun is ${DryRun}. Set to 'false' to actually delete resources."

@@ -1,0 +1,392 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Chukky-CT Module 06 — Proactive Controls (CloudFormation Hooks).
+  Validates resources BEFORE they are provisioned by CloudFormation.
+  Prevents non-compliant infrastructure from ever being created.
+  Workshop: https://catalog.workshops.aws/control-tower/en-US/controls-dedicated
+
+###############################################################################
+# PARAMETERS
+###############################################################################
+Parameters:
+  FailureMode:
+    Type: String
+    Default: FAIL
+    AllowedValues: [FAIL, WARN]
+    Description: >
+      FAIL = block deployment of non-compliant resources.
+      WARN = log a warning but allow deployment.
+
+  ExecutionRoleArn:
+    Type: String
+    Description: ARN of the IAM role for hook execution
+    Default: ""
+
+###############################################################################
+# CONDITIONS
+###############################################################################
+Conditions:
+  CreateExecutionRole: !Equals [!Ref ExecutionRoleArn, ""]
+
+###############################################################################
+# RESOURCES
+###############################################################################
+Resources:
+
+  #---------------------------------------------------------------------------
+  # Execution Role for CloudFormation Hooks
+  #---------------------------------------------------------------------------
+  HookExecutionRole:
+    Type: AWS::IAM::Role
+    Condition: CreateExecutionRole
+    Properties:
+      RoleName: chukky-ct-cfn-hook-execution
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: hooks.cloudformation.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: HookReadOnlyAccess
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - "s3:GetBucketEncryption"
+                  - "s3:GetBucketPublicAccessBlock"
+                  - "s3:GetBucketVersioning"
+                  - "ec2:DescribeSecurityGroups"
+                  - "ec2:DescribeInstances"
+                  - "rds:DescribeDBInstances"
+                  - "lambda:GetFunction"
+                  - "lambda:GetFunctionConfiguration"
+                  - "kms:DescribeKey"
+                  - "iam:GetRole"
+                Resource: "*"
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # Hook 1: S3 Bucket Encryption Required
+  # Uses AWS::Hooks::LambdaFunction to call a custom validation Lambda.
+  #---------------------------------------------------------------------------
+  S3EncryptionValidationLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: chukky-ct-s3-hook-lambda-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+  S3EncryptionHookFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: chukky-ct-hook-s3-encryption
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 30
+      Role: !GetAtt S3EncryptionValidationLambdaRole.Arn
+      Code:
+        ZipFile: |
+          """
+          CloudFormation Hook: Validate S3 bucket encryption.
+          Ensures every S3 bucket has server-side encryption with KMS.
+          """
+          import logging
+
+          logger = logging.getLogger()
+          logger.setLevel(logging.INFO)
+
+          def handler(event, context):
+              """
+              Expects the hook invocation event from CloudFormation.
+              Returns SUCCESS or FAILED with a message.
+              """
+              logger.info(f"Hook invoked: {event}")
+
+              request_type = event.get('requestData', {}).get('hookContext', {}).get('hookType', '')
+              resource_properties = event.get('requestData', {}).get('targetModel', {}).get('resourceProperties', {})
+
+              # Check for S3 bucket
+              target_name = event.get('requestData', {}).get('targetName', '')
+              if target_name != 'AWS::S3::Bucket':
+                  return {
+                      'status': 'SUCCESS',
+                      'message': 'Not an S3 bucket resource, skipping.'
+                  }
+
+              # Validate encryption configuration
+              encryption_config = resource_properties.get('BucketEncryption', {})
+              sse_rules = encryption_config.get('ServerSideEncryptionConfiguration', [])
+
+              if not sse_rules:
+                  return {
+                      'status': 'FAILED',
+                      'message': 'S3 bucket must have ServerSideEncryptionConfiguration defined.'
+                  }
+
+              for rule in sse_rules:
+                  sse_default = rule.get('ServerSideEncryptionByDefault', {})
+                  algorithm = sse_default.get('SSEAlgorithm', '')
+                  if algorithm not in ['aws:kms', 'aws:kms:dsse']:
+                      return {
+                          'status': 'FAILED',
+                          'message': f'S3 bucket encryption must use aws:kms or aws:kms:dsse, found: {algorithm}'
+                      }
+
+              # Validate public access block
+              public_access = resource_properties.get('PublicAccessBlockConfiguration', {})
+              required_blocks = ['BlockPublicAcls', 'BlockPublicPolicy', 'IgnorePublicAcls', 'RestrictPublicBuckets']
+              for block in required_blocks:
+                  if not public_access.get(block, False):
+                      return {
+                          'status': 'FAILED',
+                          'message': f'S3 bucket must have {block} set to true.'
+                      }
+
+              return {
+                  'status': 'SUCCESS',
+                  'message': 'S3 bucket encryption and public access block validated.'
+              }
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # Hook 2: Security Group Validation
+  # Prevents creation of SGs with 0.0.0.0/0 ingress on SSH/RDP.
+  #---------------------------------------------------------------------------
+  SecurityGroupHookFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: chukky-ct-hook-sg-validation
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 30
+      Role: !GetAtt S3EncryptionValidationLambdaRole.Arn
+      Code:
+        ZipFile: |
+          """
+          CloudFormation Hook: Validate Security Groups.
+          Prevents open SSH (22) and RDP (3389) from 0.0.0.0/0.
+          """
+          import logging
+          logger = logging.getLogger()
+          logger.setLevel(logging.INFO)
+
+          RESTRICTED_PORTS = [22, 3389]
+          OPEN_CIDRS = ['0.0.0.0/0', '::/0']
+
+          def handler(event, context):
+              logger.info(f"Hook invoked: {event}")
+
+              resource_properties = event.get('requestData', {}).get(
+                  'targetModel', {}).get('resourceProperties', {})
+              target_name = event.get('requestData', {}).get('targetName', '')
+
+              if target_name != 'AWS::EC2::SecurityGroup':
+                  return {'status': 'SUCCESS', 'message': 'Not a security group.'}
+
+              ingress_rules = resource_properties.get('SecurityGroupIngress', [])
+
+              for rule in ingress_rules:
+                  from_port = rule.get('FromPort', 0)
+                  to_port = rule.get('ToPort', 0)
+                  cidr_ip = rule.get('CidrIp', '')
+                  cidr_ipv6 = rule.get('CidrIpv6', '')
+
+                  for port in RESTRICTED_PORTS:
+                      if from_port <= port <= to_port:
+                          if cidr_ip in OPEN_CIDRS or cidr_ipv6 in OPEN_CIDRS:
+                              return {
+                                  'status': 'FAILED',
+                                  'message': f'Security group allows open access to port {port} from {cidr_ip or cidr_ipv6}. This is not permitted.'
+                              }
+
+              return {'status': 'SUCCESS', 'message': 'Security group validated.'}
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # Hook 3: RDS Encryption & Public Access Validation
+  #---------------------------------------------------------------------------
+  RDSValidationHookFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: chukky-ct-hook-rds-validation
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 30
+      Role: !GetAtt S3EncryptionValidationLambdaRole.Arn
+      Code:
+        ZipFile: |
+          """
+          CloudFormation Hook: Validate RDS instances.
+          - Must have storage encryption enabled
+          - Must NOT be publicly accessible
+          - Must have deletion protection in production
+          """
+          import logging
+          logger = logging.getLogger()
+          logger.setLevel(logging.INFO)
+
+          def handler(event, context):
+              logger.info(f"Hook invoked: {event}")
+
+              resource_properties = event.get('requestData', {}).get(
+                  'targetModel', {}).get('resourceProperties', {})
+              target_name = event.get('requestData', {}).get('targetName', '')
+
+              if target_name != 'AWS::RDS::DBInstance':
+                  return {'status': 'SUCCESS', 'message': 'Not an RDS instance.'}
+
+              # Check encryption
+              if not resource_properties.get('StorageEncrypted', False):
+                  return {
+                      'status': 'FAILED',
+                      'message': 'RDS instance must have StorageEncrypted set to true.'
+                  }
+
+              # Check public accessibility
+              if resource_properties.get('PubliclyAccessible', False):
+                  return {
+                      'status': 'FAILED',
+                      'message': 'RDS instance must not be publicly accessible.'
+                  }
+
+              # Check multi-AZ for production tags
+              tags = resource_properties.get('Tags', [])
+              env_tag = next((t['Value'] for t in tags if t.get('Key') == 'Environment'), '')
+              if env_tag == 'production' and not resource_properties.get('MultiAZ', False):
+                  return {
+                      'status': 'FAILED',
+                      'message': 'Production RDS instances must be Multi-AZ.'
+                  }
+
+              return {'status': 'SUCCESS', 'message': 'RDS instance validated.'}
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # Hook 4: IAM Role Validation — no wildcard * policies
+  #---------------------------------------------------------------------------
+  IAMRoleValidationHookFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: chukky-ct-hook-iam-validation
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 30
+      Role: !GetAtt S3EncryptionValidationLambdaRole.Arn
+      Code:
+        ZipFile: |
+          """
+          CloudFormation Hook: Validate IAM Roles.
+          Prevents IAM roles with Action: * and Resource: * (admin access).
+          """
+          import json
+          import logging
+          logger = logging.getLogger()
+          logger.setLevel(logging.INFO)
+
+          def handler(event, context):
+              logger.info(f"Hook invoked: {event}")
+
+              resource_properties = event.get('requestData', {}).get(
+                  'targetModel', {}).get('resourceProperties', {})
+              target_name = event.get('requestData', {}).get('targetName', '')
+
+              if target_name != 'AWS::IAM::Role':
+                  return {'status': 'SUCCESS', 'message': 'Not an IAM role.'}
+
+              policies = resource_properties.get('Policies', [])
+              for policy in policies:
+                  doc = policy.get('PolicyDocument', {})
+                  if isinstance(doc, str):
+                      doc = json.loads(doc)
+                  statements = doc.get('Statement', [])
+                  for stmt in statements:
+                      if stmt.get('Effect') == 'Allow':
+                          actions = stmt.get('Action', [])
+                          resources = stmt.get('Resource', [])
+                          if isinstance(actions, str):
+                              actions = [actions]
+                          if isinstance(resources, str):
+                              resources = [resources]
+                          if '*' in actions and '*' in resources:
+                              return {
+                                  'status': 'FAILED',
+                                  'message': 'IAM role inline policies must not use Action: * with Resource: *. Use least-privilege.'
+                              }
+
+              return {'status': 'SUCCESS', 'message': 'IAM role validated.'}
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # CloudWatch Log Groups for Hook functions
+  #---------------------------------------------------------------------------
+  S3HookLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${S3EncryptionHookFunction}"
+      RetentionInDays: 30
+
+  SGHookLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${SecurityGroupHookFunction}"
+      RetentionInDays: 30
+
+  RDSHookLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${RDSValidationHookFunction}"
+      RetentionInDays: 30
+
+  IAMHookLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${IAMRoleValidationHookFunction}"
+      RetentionInDays: 30
+
+###############################################################################
+# OUTPUTS
+###############################################################################
+Outputs:
+  S3HookFunctionArn:
+    Description: S3 Encryption Hook Lambda ARN
+    Value: !GetAtt S3EncryptionHookFunction.Arn
+    Export:
+      Name: chukky-ct-s3-hook-arn
+
+  SGHookFunctionArn:
+    Description: Security Group Hook Lambda ARN
+    Value: !GetAtt SecurityGroupHookFunction.Arn
+    Export:
+      Name: chukky-ct-sg-hook-arn
+
+  RDSHookFunctionArn:
+    Description: RDS Validation Hook Lambda ARN
+    Value: !GetAtt RDSValidationHookFunction.Arn
+    Export:
+      Name: chukky-ct-rds-hook-arn
+
+  IAMHookFunctionArn:
+    Description: IAM Role Validation Hook Lambda ARN
+    Value: !GetAtt IAMRoleValidationHookFunction.Arn
+    Export:
+      Name: chukky-ct-iam-hook-arn

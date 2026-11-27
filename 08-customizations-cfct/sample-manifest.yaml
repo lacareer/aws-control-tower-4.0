@@ -1,0 +1,123 @@
+###############################################################################
+# CfCT Manifest — Sample Configuration
+#
+# This manifest defines what customizations CfCT should deploy across the
+# organization. Upload this inside custom_config.zip to the CfCT source bucket.
+#
+# Structure of custom_config.zip:
+#   manifest.yaml            ← This file
+#   templates/
+#     security-baseline.yaml
+#     vpc-baseline.yaml
+#     iam-baseline.yaml
+#   policies/
+#     region-restriction-scp.json
+###############################################################################
+
+---
+region: us-east-1
+version: 2021-03-15
+
+resources:
+  #---------------------------------------------------------------------------
+  # 1. Security Baseline StackSet — applied to all Workloads accounts
+  #---------------------------------------------------------------------------
+  - name: SecurityBaselineStackSet
+    description: >
+      Deploys security baseline resources including GuardDuty, SecurityHub,
+      and default encryption settings to all accounts.
+    resource_file: templates/security-baseline.yaml
+    deploy_method: stack_set
+    deployment_targets:
+      organizational_units:
+        - Workloads
+        - Infrastructure
+    regions:
+      - us-east-1
+      - us-west-2
+    parameters:
+      - parameter_key: EnableGuardDuty
+        parameter_value: "true"
+      - parameter_key: EnableSecurityHub
+        parameter_value: "true"
+      - parameter_key: CentralSecurityAccountId
+        parameter_value: $[alfred_ssm_/org/member/audit/account_id]
+
+  #---------------------------------------------------------------------------
+  # 2. VPC Baseline StackSet — standard VPC in every workload account
+  #---------------------------------------------------------------------------
+  - name: VPCBaselineStackSet
+    description: >
+      Creates a standard VPC with private/public subnets, NAT Gateway,
+      VPC Flow Logs, and VPC endpoints.
+    resource_file: templates/vpc-baseline.yaml
+    deploy_method: stack_set
+    deployment_targets:
+      organizational_units:
+        - Workloads
+    regions:
+      - us-east-1
+      - us-west-2
+    parameters:
+      - parameter_key: VpcCidr
+        parameter_value: "10.0.0.0/16"
+      - parameter_key: EnableFlowLogs
+        parameter_value: "true"
+
+  #---------------------------------------------------------------------------
+  # 3. IAM Baseline StackSet — permission boundaries & roles
+  #---------------------------------------------------------------------------
+  - name: IAMBaselineStackSet
+    description: >
+      Deploys IAM permission boundaries, break-glass role, and baseline
+      service-linked roles.
+    resource_file: templates/iam-baseline.yaml
+    deploy_method: stack_set
+    deployment_targets:
+      organizational_units:
+        - Workloads
+        - Sandbox
+        - Infrastructure
+    regions:
+      - us-east-1
+    parameters:
+      - parameter_key: MaxSessionDuration
+        parameter_value: "3600"
+      - parameter_key: PermissionBoundaryName
+        parameter_value: "chukky-ct-developer-boundary"
+
+  #---------------------------------------------------------------------------
+  # 4. Region Restriction SCP — applied via CfCT to specific OUs
+  #    NOTE: With CT LZ v4.0 regionDeny enabled, this SCP is redundant for
+  #    governed regions. Keep it only for OUs or regions not covered by CT,
+  #    or remove this block entirely if regionDeny covers your needs.
+  #---------------------------------------------------------------------------
+  # - name: RegionRestrictionSCP
+  #   description: >
+  #     Restricts API calls to approved AWS regions only.
+  #     Superseded by CT v4.0 regionDeny guardrail.
+  #   resource_file: policies/region-restriction-scp.json
+  #   deploy_method: scp
+  #   deployment_targets:
+  #     organizational_units:
+  #       - Workloads
+  #       - Infrastructure
+
+  #---------------------------------------------------------------------------
+  # 5. Sandbox Budget StackSet — cost controls for sandbox accounts
+  #---------------------------------------------------------------------------
+  - name: SandboxBudgetStackSet
+    description: >
+      Sets up AWS Budgets in sandbox accounts to limit spending.
+    resource_file: templates/sandbox-budget.yaml
+    deploy_method: stack_set
+    deployment_targets:
+      organizational_units:
+        - Sandbox
+    regions:
+      - us-east-1
+    parameters:
+      - parameter_key: BudgetLimit
+        parameter_value: "100"
+      - parameter_key: NotificationEmail
+        parameter_value: "platform-team@example.com"

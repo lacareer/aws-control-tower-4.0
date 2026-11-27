@@ -1,0 +1,78 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Create an all-features AWS organization for the Control Tower workshop in management account.
+
+Parameters:
+  LoggingAccountEmail:
+    Type: String
+    Description: The email Id for centralized logging account
+    Default: ""
+
+  LoggingAccountName:
+    Type: String
+    Description: Name for centralized logging account
+    Default: ""
+
+  AuditAccountEmail:
+    Type: String
+    Description: The email Id for security roles account
+    Default: ""
+
+  AuditAccountName:
+    Type: String
+    Description: Name for security roles account
+    Default: ""
+
+
+Resources:
+  Organization:
+    Type: AWS::Organizations::Organization
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      FeatureSet: ALL
+
+##--------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+# Logging and Security Accounts
+# Create the centralized logging and security (audit) roles accounts within the organization.
+# Creates an AWS account that is automatically a member of the organization whose credentials made the request.
+#If you include multiple accounts in a single template, you must use the DependsOn attribute on each account resource type so that the accounts are created sequentially. 
+#If you create multiple accounts at the same time, Organizations returns an error and the stack operation fails.
+#--------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  LoggingAccount:
+    Type: 'AWS::Organizations::Account'
+    Properties:
+      AccountName: !Ref LoggingAccountName
+      Email: !Ref LoggingAccountEmail
+      ParentIds: 
+        - !GetAtt Organization.RootId
+      
+  SecurityAccount:
+    DependsOn: LoggingAccount
+    Type: 'AWS::Organizations::Account'
+    Properties:
+      AccountName: !Ref AuditAccountName
+      Email: !Ref AuditAccountEmail
+      ParentIds: 
+        - !GetAtt Organization.RootId
+
+Outputs:
+  OrganizationId:
+    Description: AWS Organization ID (o-xxxxxxxxxx)
+    Value: !GetAtt Organization.Id
+    Export:
+      Name: chukky-ct-organization-id
+  RootId:
+    Description: Organization Root ID (r-xxxx)
+    Value: !GetAtt Organization.RootId
+    Export:
+      Name: chukky-ct-root-id
+  LoggingAccountId:
+    Description: AWS Account ID for the centralized logging account
+    Value: !Ref LoggingAccount
+    Export:
+      Name: chukky-ct-logging-account-id
+  AuditAccountId:
+    Description: AWS Account ID for the security (audit) account
+    Value: !Ref SecurityAccount
+    Export:
+      Name: chukky-ct-audit-account-id

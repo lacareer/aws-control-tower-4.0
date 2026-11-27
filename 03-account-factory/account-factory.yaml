@@ -1,0 +1,279 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Chukky-CT Module 03 — Account Factory.
+  Creates the Service Catalog portfolio, products, and launch constraints
+  that Control Tower uses to vend new accounts. Also includes a sample
+  account baseline (VPC, IAM roles, Config).
+
+###############################################################################
+# PARAMETERS
+###############################################################################
+Parameters:
+  PortfolioOwner:
+    Type: String
+    Default: "CloudPlatformTeam"
+    Description: Owner name for the Service Catalog portfolio
+
+  SSOUserEmail:
+    Type: String
+    Description: Email for the SSO user who provisions accounts
+    AllowedPattern: "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"
+
+  SSOFirstName:
+    Type: String
+    Default: "Platform"
+    Description: First name for SSO user
+
+  SSOLastName:
+    Type: String
+    Default: "Admin"
+    Description: Last name for SSO user
+
+  ManagedOrganizationalUnit:
+    Type: String
+    Description: Target OU name or ID (e.g., "Sandbox" or "ou-xxxx-xxxxxxxx")
+
+  AccountEmail:
+    Type: String
+    Description: Root email for the new account
+    AllowedPattern: "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"
+
+  AccountName:
+    Type: String
+    Description: Friendly name for the new account
+    Default: "chukky-sandbox-01"
+
+###############################################################################
+# RESOURCES
+###############################################################################
+Resources:
+
+  #---------------------------------------------------------------------------
+  # 1. Service Catalog Portfolio — Account Vending Machine
+  #---------------------------------------------------------------------------
+  AccountFactoryPortfolio:
+    Type: AWS::ServiceCatalog::Portfolio
+    Properties:
+      DisplayName: "Chukky-CT Account Factory"
+      Description: >
+        Portfolio for vending AWS accounts through Control Tower
+        Account Factory with organization baselines.
+      ProviderName: !Ref PortfolioOwner
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: Module
+          Value: "03-account-factory"
+
+  #---------------------------------------------------------------------------
+  # 2. Account Factory Product — The "New Account" product
+  #---------------------------------------------------------------------------
+  AccountFactoryProduct:
+    Type: AWS::ServiceCatalog::CloudFormationProduct
+    Properties:
+      Name: "AWS Control Tower Account Factory"
+      Description: >
+        Provisions a new AWS account with Control Tower baselines,
+        SCPs, Config rules, and CloudTrail logging.
+      Owner: !Ref PortfolioOwner
+      ProvisioningArtifactParameters:
+        - Name: "v1.0"
+          Description: "Initial account baseline"
+          Info:
+            LoadTemplateFromURL: !Sub "https://s3.amazonaws.com/chukky-ct-templates-${AWS::AccountId}/account-baseline.yaml"
+          Type: CLOUD_FORMATION_TEMPLATE
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # 3. Associate product with portfolio
+  #---------------------------------------------------------------------------
+  PortfolioProductAssociation:
+    Type: AWS::ServiceCatalog::PortfolioProductAssociation
+    Properties:
+      PortfolioId: !Ref AccountFactoryPortfolio
+      ProductId: !Ref AccountFactoryProduct
+
+  #---------------------------------------------------------------------------
+  # 4. Launch Constraint — IAM role for provisioning
+  #---------------------------------------------------------------------------
+  AccountFactoryLaunchRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: chukky-ct-account-factory-launch
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: servicecatalog.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AdministratorAccess
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  LaunchConstraint:
+    Type: AWS::ServiceCatalog::LaunchRoleConstraint
+    DependsOn: PortfolioProductAssociation
+    Properties:
+      PortfolioId: !Ref AccountFactoryPortfolio
+      ProductId: !Ref AccountFactoryProduct
+      RoleArn: !GetAtt AccountFactoryLaunchRole.Arn
+      Description: "Launch role for Account Factory provisioning"
+
+  #---------------------------------------------------------------------------
+  # 5. Portfolio Principal — who can launch (SSO/IAM)
+  #---------------------------------------------------------------------------
+  PortfolioPrincipalAssociation:
+    Type: AWS::ServiceCatalog::PortfolioPrincipalAssociation
+    Properties:
+      PortfolioId: !Ref AccountFactoryPortfolio
+      PrincipalARN: !Sub "arn:aws:iam::${AWS::AccountId}:role/AWSReservedSSO_AWSAdministratorAccess_*"
+      PrincipalType: IAM_PATTERN
+
+  #---------------------------------------------------------------------------
+  # 6. Provision a new account via CT Account Factory
+  #    This is the actual "vend an account" action.
+  #---------------------------------------------------------------------------
+  SampleAccountProvision:
+    Type: AWS::ServiceCatalog::CloudFormationProvisionedProduct
+    Properties:
+      ProductName: "AWS Control Tower Account Factory"
+      ProvisionedProductName: !Ref AccountName
+      ProvisioningArtifactName: "v1.0"
+      ProvisioningParameters:
+        - Key: SSOUserEmail
+          Value: !Ref SSOUserEmail
+        - Key: SSOUserFirstName
+          Value: !Ref SSOFirstName
+        - Key: SSOUserLastName
+          Value: !Ref SSOLastName
+        - Key: ManagedOrganizationalUnit
+          Value: !Ref ManagedOrganizationalUnit
+        - Key: AccountEmail
+          Value: !Ref AccountEmail
+        - Key: AccountName
+          Value: !Ref AccountName
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: AccountType
+          Value: sandbox
+
+  #---------------------------------------------------------------------------
+  # 7. Account Baseline Template Bucket
+  #    Stores the baseline CloudFormation template for new accounts.
+  #---------------------------------------------------------------------------
+  BaselineTemplateBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "chukky-ct-templates-${AWS::AccountId}"
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # 8. SNS Topic for Account Factory notifications
+  #---------------------------------------------------------------------------
+  AccountFactoryNotificationTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: chukky-ct-account-factory-notifications
+      KmsMasterKeyId: alias/aws/sns
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  AccountFactoryNotificationSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AccountFactoryNotificationTopic
+      Protocol: email
+      Endpoint: !Ref SSOUserEmail
+
+  #---------------------------------------------------------------------------
+  # 9. Tag Policy for consistent account tagging
+  #---------------------------------------------------------------------------
+  AccountTagPolicy:
+    Type: AWS::Organizations::Policy
+    Properties:
+      Name: chukky-ct-account-tag-policy
+      Description: Enforce consistent tagging on all accounts
+      Type: TAG_POLICY
+      Content:
+        tags:
+          Project:
+            tag_key:
+              "@@assign": Project
+            enforced_for:
+              "@@assign":
+                - "ec2:instance"
+                - "s3:bucket"
+                - "rds:db"
+          Environment:
+            tag_key:
+              "@@assign": Environment
+            tag_value:
+              "@@assign":
+                - production
+                - staging
+                - sandbox
+                - development
+            enforced_for:
+              "@@assign":
+                - "ec2:instance"
+                - "s3:bucket"
+          CostCenter:
+            tag_key:
+              "@@assign": CostCenter
+      TargetIds:
+        - !ImportValue chukky-ct-workloads-ou-id
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+###############################################################################
+# OUTPUTS
+###############################################################################
+Outputs:
+  PortfolioId:
+    Description: Service Catalog Portfolio ID
+    Value: !Ref AccountFactoryPortfolio
+    Export:
+      Name: chukky-ct-account-factory-portfolio-id
+
+  ProductId:
+    Description: Account Factory Product ID
+    Value: !Ref AccountFactoryProduct
+    Export:
+      Name: chukky-ct-account-factory-product-id
+
+  ProvisionedAccountId:
+    Description: Provisioned product ID for the sample account
+    Value: !Ref SampleAccountProvision
+
+  BaselineTemplateBucketName:
+    Description: S3 bucket storing account baseline templates
+    Value: !Ref BaselineTemplateBucket
+    Export:
+      Name: chukky-ct-baseline-template-bucket
+
+  NotificationTopicArn:
+    Description: SNS topic for account factory notifications
+    Value: !Ref AccountFactoryNotificationTopic
+    Export:
+      Name: chukky-ct-account-factory-sns-arn

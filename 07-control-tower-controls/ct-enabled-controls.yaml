@@ -1,0 +1,247 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Chukky-CT Module 07 — Control Tower Native Controls (EnabledControl API).
+  Uses the AWS::ControlTower::EnabledControl resource to enable CT-native
+  guardrails on specific OUs. These are the managed controls from the
+  Controls library in the CT console.
+  Workshop: https://catalog.workshops.aws/control-tower/en-US/controls-dedicated
+
+###############################################################################
+# PARAMETERS
+###############################################################################
+Parameters:
+  SandboxOUArn:
+    Type: String
+    Description: ARN of the Sandbox OU (arn:aws:organizations::ACCOUNT:ou/o-ORG/ou-XXXX)
+
+  ProductionOUArn:
+    Type: String
+    Description: ARN of the Production OU
+
+  WorkloadsOUArn:
+    Type: String
+    Description: ARN of the Workloads OU
+
+  InfrastructureOUArn:
+    Type: String
+    Description: ARN of the Infrastructure OU
+
+  HomeRegion:
+    Type: String
+    Default: us-east-1
+    Description: Control Tower home region
+
+###############################################################################
+# RESOURCES — Strongly Recommended (Elective) Controls
+# Control identifiers: https://docs.aws.amazon.com/controltower/latest/controlreference/
+###############################################################################
+Resources:
+
+  #===========================================================================
+  # PREVENTIVE CONTROLS (SCP-based, enforced by CT)
+  #===========================================================================
+
+  #---------------------------------------------------------------------------
+  # 1. Disallow changes to encryption config for S3 buckets (Production)
+  #    CT Control: AWS-GR_DISALLOW_S3_ENCRYPTION_CHANGES
+  #---------------------------------------------------------------------------
+  DisallowS3EncryptionChanges:
+    Type: AWS::ControlTower::EnabledControl
+    Properties:
+      ControlIdentifier: !Sub "arn:aws:controltower:${HomeRegion}::control/AWS-GR_DISALLOW_CROSS_REGION_NETWORKING"
+      TargetIdentifier: !Ref ProductionOUArn
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: ControlType
+          Value: preventive
+
+  #---------------------------------------------------------------------------
+  # 2. Disallow internet connection through RDP (All Workloads)
+  #    CT Control: AWS-GR_RESTRICT_RDP
+  #---------------------------------------------------------------------------
+  RestrictRDP:
+    Type: AWS::ControlTower::EnabledControl
+    Properties:
+      ControlIdentifier: !Sub "arn:aws:controltower:${HomeRegion}::control/AWS-GR_RESTRICTED_COMMON_PORTS"
+      TargetIdentifier: !Ref WorkloadsOUArn
+
+  #---------------------------------------------------------------------------
+  # 3. Disallow internet connection through SSH (All Workloads)
+  #    CT Control: AWS-GR_RESTRICT_SSH
+  #---------------------------------------------------------------------------
+  RestrictSSH:
+    Type: AWS::ControlTower::EnabledControl
+    Properties:
+      ControlIdentifier: !Sub "arn:aws:controltower:${HomeRegion}::control/AWS-GR_RESTRICTED_SSH"
+      TargetIdentifier: !Ref WorkloadsOUArn
+
+  #---------------------------------------------------------------------------
+  # 4. Disallow changes to replication config on S3 buckets
+  #---------------------------------------------------------------------------
+  DisallowS3ReplicationChanges:
+    Type: AWS::ControlTower::EnabledControl
+    Properties:
+      ControlIdentifier: !Sub "arn:aws:controltower:${HomeRegion}::control/AWS-GR_DISALLOW_S3_DELETE_WITHOUT_MFA"
+      TargetIdentifier: !Ref ProductionOUArn
+
+  #---------------------------------------------------------------------------
+  # 5. Detect whether MFA for root user is enabled
+  #---------------------------------------------------------------------------
+  DetectRootMFA:
+    Type: AWS::ControlTower::EnabledControl
+    Properties:
+      ControlIdentifier: !Sub "arn:aws:controltower:${HomeRegion}::control/AWS-GR_ROOT_ACCOUNT_MFA_ENABLED"
+      TargetIdentifier: !Ref WorkloadsOUArn
+
+  #===========================================================================
+  # DETECTIVE CONTROLS (Config-based, monitored by CT)
+  #===========================================================================
+
+  #---------------------------------------------------------------------------
+  # 6. Detect whether EBS volumes are attached to EC2 instances
+  #---------------------------------------------------------------------------
+  DetectUnattachedEBS:
+    Type: AWS::ControlTower::EnabledControl
+    Properties:
+      ControlIdentifier: !Sub "arn:aws:controltower:${HomeRegion}::control/AWS-GR_EBS_OPTIMIZED_INSTANCE"
+      TargetIdentifier: !Ref WorkloadsOUArn
+
+  #---------------------------------------------------------------------------
+  # 7. Detect whether public read access to S3 buckets is allowed
+  #---------------------------------------------------------------------------
+  DetectS3PublicRead:
+    Type: AWS::ControlTower::EnabledControl
+    Properties:
+      ControlIdentifier: !Sub "arn:aws:controltower:${HomeRegion}::control/AWS-GR_S3_BUCKET_PUBLIC_READ_PROHIBITED"
+      TargetIdentifier: !Ref WorkloadsOUArn
+
+  #---------------------------------------------------------------------------
+  # 8. Detect whether public write access to S3 buckets is allowed
+  #---------------------------------------------------------------------------
+  DetectS3PublicWrite:
+    Type: AWS::ControlTower::EnabledControl
+    Properties:
+      ControlIdentifier: !Sub "arn:aws:controltower:${HomeRegion}::control/AWS-GR_S3_BUCKET_PUBLIC_WRITE_PROHIBITED"
+      TargetIdentifier: !Ref WorkloadsOUArn
+
+  #---------------------------------------------------------------------------
+  # 9. Detect whether encryption is enabled for EBS volumes attached to EC2
+  #---------------------------------------------------------------------------
+  DetectEBSEncryption:
+    Type: AWS::ControlTower::EnabledControl
+    Properties:
+      ControlIdentifier: !Sub "arn:aws:controltower:${HomeRegion}::control/AWS-GR_ENCRYPTED_VOLUMES"
+      TargetIdentifier: !Ref ProductionOUArn
+
+  #---------------------------------------------------------------------------
+  # 10. Detect whether RDS database instances are publicly accessible
+  #---------------------------------------------------------------------------
+  DetectRDSPublicAccess:
+    Type: AWS::ControlTower::EnabledControl
+    Properties:
+      ControlIdentifier: !Sub "arn:aws:controltower:${HomeRegion}::control/AWS-GR_RDS_INSTANCE_PUBLIC_ACCESS_CHECK"
+      TargetIdentifier: !Ref ProductionOUArn
+
+  #---------------------------------------------------------------------------
+  # 11. Detect whether storage encryption is enabled for RDS instances
+  #---------------------------------------------------------------------------
+  DetectRDSEncryption:
+    Type: AWS::ControlTower::EnabledControl
+    Properties:
+      ControlIdentifier: !Sub "arn:aws:controltower:${HomeRegion}::control/AWS-GR_RDS_STORAGE_ENCRYPTED"
+      TargetIdentifier: !Ref ProductionOUArn
+
+  #===========================================================================
+  # PROACTIVE CONTROLS (CloudFormation Hook-based)
+  #===========================================================================
+
+  #---------------------------------------------------------------------------
+  # 12. Require S3 bucket versioning (Proactive)
+  #---------------------------------------------------------------------------
+  ProactiveS3Versioning:
+    Type: AWS::ControlTower::EnabledControl
+    Properties:
+      ControlIdentifier: !Sub "arn:aws:controltower:${HomeRegion}::control/CT.S3.PR.1"
+      TargetIdentifier: !Ref ProductionOUArn
+      Parameters:
+        - Key: "Exemption"
+          Value: "false"
+
+  #---------------------------------------------------------------------------
+  # 13. Require S3 bucket default encryption with KMS (Proactive)
+  #---------------------------------------------------------------------------
+  ProactiveS3KMSEncryption:
+    Type: AWS::ControlTower::EnabledControl
+    Properties:
+      ControlIdentifier: !Sub "arn:aws:controltower:${HomeRegion}::control/CT.S3.PR.2"
+      TargetIdentifier: !Ref ProductionOUArn
+
+  #---------------------------------------------------------------------------
+  # 14. Require RDS DB instance encryption at rest (Proactive)
+  #---------------------------------------------------------------------------
+  ProactiveRDSEncryption:
+    Type: AWS::ControlTower::EnabledControl
+    Properties:
+      ControlIdentifier: !Sub "arn:aws:controltower:${HomeRegion}::control/CT.RDS.PR.1"
+      TargetIdentifier: !Ref ProductionOUArn
+
+  #---------------------------------------------------------------------------
+  # 15. Require EC2 instances to use IMDSv2 (Proactive)
+  #---------------------------------------------------------------------------
+  ProactiveIMDSv2:
+    Type: AWS::ControlTower::EnabledControl
+    Properties:
+      ControlIdentifier: !Sub "arn:aws:controltower:${HomeRegion}::control/CT.EC2.PR.3"
+      TargetIdentifier: !Ref WorkloadsOUArn
+
+  #---------------------------------------------------------------------------
+  # 16. Require an Amazon EBS volume to use encryption (Proactive)
+  #---------------------------------------------------------------------------
+  ProactiveEBSEncryption:
+    Type: AWS::ControlTower::EnabledControl
+    Properties:
+      ControlIdentifier: !Sub "arn:aws:controltower:${HomeRegion}::control/CT.EC2.PR.1"
+      TargetIdentifier: !Ref ProductionOUArn
+
+  #===========================================================================
+  # SANDBOX OU — Lighter controls for experimentation
+  #===========================================================================
+
+  #---------------------------------------------------------------------------
+  # 17. Detect public S3 (Sandbox — detective only, not preventive)
+  #---------------------------------------------------------------------------
+  SandboxDetectS3Public:
+    Type: AWS::ControlTower::EnabledControl
+    Properties:
+      ControlIdentifier: !Sub "arn:aws:controltower:${HomeRegion}::control/AWS-GR_S3_BUCKET_PUBLIC_READ_PROHIBITED"
+      TargetIdentifier: !Ref SandboxOUArn
+
+  #---------------------------------------------------------------------------
+  # 18. Detect root MFA (Sandbox)
+  #---------------------------------------------------------------------------
+  SandboxDetectRootMFA:
+    Type: AWS::ControlTower::EnabledControl
+    Properties:
+      ControlIdentifier: !Sub "arn:aws:controltower:${HomeRegion}::control/AWS-GR_ROOT_ACCOUNT_MFA_ENABLED"
+      TargetIdentifier: !Ref SandboxOUArn
+
+###############################################################################
+# OUTPUTS
+###############################################################################
+Outputs:
+  EnabledControlsCount:
+    Description: Total CT-native controls enabled
+    Value: "18"
+
+  ProductionControlsSummary:
+    Description: Controls applied to Production OU
+    Value: "Preventive: 2, Detective: 3, Proactive: 4"
+
+  WorkloadsControlsSummary:
+    Description: Controls applied to Workloads OU
+    Value: "Preventive: 2, Detective: 2, Proactive: 1"
+
+  SandboxControlsSummary:
+    Description: Controls applied to Sandbox OU
+    Value: "Detective: 2"

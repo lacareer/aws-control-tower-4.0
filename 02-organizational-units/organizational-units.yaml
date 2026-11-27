@@ -1,0 +1,302 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Chukky-CT Module 02 — Organizational Unit Structure.
+  Creates the recommended OU hierarchy for a multi-account
+  AWS environment aligned with the AWS Control Tower best-practice model.
+
+###############################################################################
+# PARAMETERS
+###############################################################################
+Parameters:
+  SecurityOUId:
+    Type: String
+    Default: ""
+    Description: >
+      (Optional) If Control Tower already created the Security OU,
+      provide its ID here and the template will skip creating it.
+  SandboxOUId:
+    Type: String
+    Default: ""
+    Description: >
+      (Optional) If Control Tower already created the Sandbox OU,
+      provide its ID here and the template will skip creating it.
+
+###############################################################################
+# CONDITIONS
+###############################################################################
+Conditions:
+  CreateSecurityOU: !Equals [!Ref SecurityOUId, ""]
+  CreateSandboxOU: !Equals [!Ref SandboxOUId, ""]
+
+###############################################################################
+# RESOURCES
+###############################################################################
+Resources:
+
+  #---------------------------------------------------------------------------
+  # 1. Security OU — houses Audit & Log Archive accounts
+  #    Control Tower creates this by default; kept here for completeness.
+  #---------------------------------------------------------------------------
+  SecurityOU:
+    Type: AWS::Organizations::OrganizationalUnit
+    Condition: CreateSecurityOU
+    Properties:
+      Name: Security
+      ParentId: !ImportValue chukky-ct-root-id
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  #---------------------------------------------------------------------------
+  # 2. Sandbox OU — for developer experimentation with relaxed controls
+  #---------------------------------------------------------------------------
+  SandboxOU:
+    Type: AWS::Organizations::OrganizationalUnit
+    Condition: CreateSandboxOU
+    Properties:
+      Name: Sandbox
+      ParentId: !ImportValue chukky-ct-root-id
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: Environment
+          Value: sandbox
+
+  #---------------------------------------------------------------------------
+  # 3. Workloads OU — parent for Production & Staging
+  #---------------------------------------------------------------------------
+  WorkloadsOU:
+    Type: AWS::Organizations::OrganizationalUnit
+    Properties:
+      Name: Workloads
+      ParentId: !ImportValue chukky-ct-root-id
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # 3a. Production OU (nested under Workloads)
+  #---------------------------------------------------------------------------
+  ProductionOU:
+    Type: AWS::Organizations::OrganizationalUnit
+    Properties:
+      Name: Production
+      ParentId: !GetAtt WorkloadsOU.Id
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: Environment
+          Value: production
+
+  #---------------------------------------------------------------------------
+  # 3b. Staging OU (nested under Workloads)
+  #---------------------------------------------------------------------------
+  StagingOU:
+    Type: AWS::Organizations::OrganizationalUnit
+    Properties:
+      Name: Staging
+      ParentId: !GetAtt WorkloadsOU.Id
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: Environment
+          Value: staging
+
+  #---------------------------------------------------------------------------
+  # 4. Infrastructure OU — Networking & Shared Services accounts
+  #---------------------------------------------------------------------------
+  InfrastructureOU:
+    Type: AWS::Organizations::OrganizationalUnit
+    Properties:
+      Name: Infrastructure
+      ParentId: !ImportValue chukky-ct-root-id
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # 5. Policy Staging OU — test SCPs & controls before applying to prod
+  #---------------------------------------------------------------------------
+  PolicyStagingOU:
+    Type: AWS::Organizations::OrganizationalUnit
+    Properties:
+      Name: PolicyStaging
+      ParentId: !ImportValue chukky-ct-root-id
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: Purpose
+          Value: policy-testing
+
+  #---------------------------------------------------------------------------
+  # 6. Suspended OU — quarantine for accounts pending decommission
+  #---------------------------------------------------------------------------
+  SuspendedOU:
+    Type: AWS::Organizations::OrganizationalUnit
+    Properties:
+      Name: Suspended
+      ParentId: !ImportValue chukky-ct-root-id
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: Purpose
+          Value: account-quarantine
+
+  #---------------------------------------------------------------------------
+  # 7. Register OUs with Control Tower (OU registration)
+  #    Uses a Custom Resource backed by Lambda to call CT APIs.
+  #---------------------------------------------------------------------------
+  OURegistrationLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: chukky-ct-ou-registration-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: ControlTowerOURegistration
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - controltower:RegisterOrganizationalUnit
+                  - controltower:DeregisterOrganizationalUnit
+                  - controltower:GetOrganizationalUnitOperation
+                  - organizations:DescribeOrganizationalUnit
+                Resource: "*"
+
+  OURegistrationFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: chukky-ct-ou-registration
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 900
+      Role: !GetAtt OURegistrationLambdaRole.Arn
+      Code:
+        ZipFile: |
+          import boto3
+          import cfnresponse
+          import time
+
+          ct = boto3.client('controltower')
+
+          def handler(event, context):
+              try:
+                  ou_id = event['ResourceProperties']['OrganizationalUnitId']
+                  if event['RequestType'] in ['Create', 'Update']:
+                      response = ct.register_organizational_unit(
+                          organizationalUnitId=ou_id
+                      )
+                      operation_id = response['operationIdentifier']
+                      # Wait for registration to complete
+                      while True:
+                          status = ct.get_organizational_unit_operation(
+                              operationIdentifier=operation_id
+                          )
+                          state = status['status']
+                          if state == 'SUCCEEDED':
+                              break
+                          elif state == 'FAILED':
+                              raise Exception(f"OU registration failed: {status}")
+                          time.sleep(10)
+                      cfnresponse.send(event, context, cfnresponse.SUCCESS,
+                                       {'OUId': ou_id})
+                  elif event['RequestType'] == 'Delete':
+                      ct.deregister_organizational_unit(
+                          organizationalUnitId=ou_id
+                      )
+                      cfnresponse.send(event, context, cfnresponse.SUCCESS, {})
+              except Exception as e:
+                  print(f"Error: {e}")
+                  cfnresponse.send(event, context, cfnresponse.FAILED,
+                                   {'Error': str(e)})
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  # Register each OU with Control Tower
+  RegisterWorkloadsOU:
+    Type: Custom::OURegistration
+    DependsOn: OURegistrationFunction
+    Properties:
+      ServiceToken: !GetAtt OURegistrationFunction.Arn
+      OrganizationalUnitId: !GetAtt WorkloadsOU.Id
+
+  RegisterInfrastructureOU:
+    Type: Custom::OURegistration
+    DependsOn: OURegistrationFunction
+    Properties:
+      ServiceToken: !GetAtt OURegistrationFunction.Arn
+      OrganizationalUnitId: !GetAtt InfrastructureOU.Id
+
+  RegisterSandboxOU:
+    Type: Custom::OURegistration
+    DependsOn: OURegistrationFunction
+    Properties:
+      ServiceToken: !GetAtt OURegistrationFunction.Arn
+      OrganizationalUnitId: !GetAtt SandboxOU.Id
+
+###############################################################################
+# OUTPUTS
+###############################################################################
+Outputs:
+  SecurityOUIdOutput:
+    Description: Security OU ID
+    Value: !If
+      - CreateSecurityOU
+      - !GetAtt SecurityOU.Id
+      - !Ref SecurityOUId
+    Export:
+      Name: chukky-ct-security-ou-id
+
+  SandboxOUId:
+    Description: Sandbox OU ID
+    Value: !GetAtt SandboxOU.Id
+    Export:
+      Name: chukky-ct-sandbox-ou-id
+
+  WorkloadsOUId:
+    Description: Workloads OU ID
+    Value: !GetAtt WorkloadsOU.Id
+    Export:
+      Name: chukky-ct-workloads-ou-id
+
+  ProductionOUId:
+    Description: Production OU ID (nested under Workloads)
+    Value: !GetAtt ProductionOU.Id
+    Export:
+      Name: chukky-ct-production-ou-id
+
+  StagingOUId:
+    Description: Staging OU ID (nested under Workloads)
+    Value: !GetAtt StagingOU.Id
+    Export:
+      Name: chukky-ct-staging-ou-id
+
+  InfrastructureOUId:
+    Description: Infrastructure OU ID
+    Value: !GetAtt InfrastructureOU.Id
+    Export:
+      Name: chukky-ct-infrastructure-ou-id
+
+  PolicyStagingOUId:
+    Description: Policy Staging OU ID
+    Value: !GetAtt PolicyStagingOU.Id
+    Export:
+      Name: chukky-ct-policy-staging-ou-id
+
+  SuspendedOUId:
+    Description: Suspended OU ID
+    Value: !GetAtt SuspendedOU.Id
+    Export:
+      Name: chukky-ct-suspended-ou-id

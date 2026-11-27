@@ -1,0 +1,421 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Chukky-CT Module 09 — Account Factory for Terraform (AFT).
+  Deploys the supporting infrastructure for AFT: the AFT management account
+  resources, CodeCommit repos, CodePipeline, and Step Functions.
+  Workshop: https://catalog.workshops.aws/control-tower/en-US/full-environment
+
+  NOTE: AFT itself is deployed via Terraform. This template creates the
+  prerequisite resources and the AFT management account baseline.
+
+###############################################################################
+# PARAMETERS
+###############################################################################
+Parameters:
+  AFTManagementAccountId:
+    Type: String
+    Description: AWS Account ID designated for AFT management
+    AllowedPattern: "^\\d{12}$"
+
+  CTManagementAccountId:
+    Type: String
+    Description: Control Tower management account ID
+    AllowedPattern: "^\\d{12}$"
+
+  AuditAccountId:
+    Type: String
+    Description: Audit/Security account ID
+    AllowedPattern: "^\\d{12}$"
+
+  LogArchiveAccountId:
+    Type: String
+    Description: Log Archive account ID
+    AllowedPattern: "^\\d{12}$"
+
+  TerraformVersion:
+    Type: String
+    Default: "1.6.6"
+    Description: Terraform version to use in CodeBuild
+
+  VpcCidr:
+    Type: String
+    Default: "10.100.0.0/22"
+    Description: VPC CIDR for AFT infrastructure
+
+###############################################################################
+# RESOURCES
+###############################################################################
+Resources:
+
+  #---------------------------------------------------------------------------
+  # 1. AFT VPC — isolated network for AFT CodeBuild/Lambda
+  #---------------------------------------------------------------------------
+  AFTVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: chukky-ct-aft-vpc
+        - Key: Project
+          Value: chukky-ct
+
+  AFTPrivateSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref AFTVPC
+      CidrBlock: !Select [0, !Cidr [!Ref VpcCidr, 4, 8]]
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      Tags:
+        - Key: Name
+          Value: chukky-ct-aft-private-1
+
+  AFTPrivateSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref AFTVPC
+      CidrBlock: !Select [1, !Cidr [!Ref VpcCidr, 4, 8]]
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      Tags:
+        - Key: Name
+          Value: chukky-ct-aft-private-2
+
+  #---------------------------------------------------------------------------
+  # 2. VPC Endpoints for CodeBuild/Lambda (no NAT Gateway needed)
+  #---------------------------------------------------------------------------
+  S3VPCEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref AFTVPC
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
+      VpcEndpointType: Gateway
+      RouteTableIds:
+        - !Ref AFTPrivateRouteTable
+
+  STSVPCEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref AFTVPC
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.sts"
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - !Ref AFTPrivateSubnet1
+        - !Ref AFTPrivateSubnet2
+      SecurityGroupIds:
+        - !Ref AFTSecurityGroup
+
+  AFTPrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref AFTVPC
+      Tags:
+        - Key: Name
+          Value: chukky-ct-aft-private-rt
+
+  AFTPrivateSubnet1RouteTableAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref AFTPrivateSubnet1
+      RouteTableId: !Ref AFTPrivateRouteTable
+
+  AFTPrivateSubnet2RouteTableAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref AFTPrivateSubnet2
+      RouteTableId: !Ref AFTPrivateRouteTable
+
+  AFTSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for AFT VPC endpoints
+      VpcId: !Ref AFTVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: !Ref VpcCidr
+      Tags:
+        - Key: Name
+          Value: chukky-ct-aft-endpoints-sg
+
+  #---------------------------------------------------------------------------
+  # 3. CodeCommit Repositories for AFT
+  #---------------------------------------------------------------------------
+  AFTAccountRequestRepo:
+    Type: AWS::CodeCommit::Repository
+    Properties:
+      RepositoryName: chukky-ct-aft-account-request
+      RepositoryDescription: >
+        AFT account requests — each file defines an account to provision.
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  AFTAccountCustomizationsRepo:
+    Type: AWS::CodeCommit::Repository
+    Properties:
+      RepositoryName: chukky-ct-aft-account-customizations
+      RepositoryDescription: >
+        Per-account customizations applied after account creation.
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  AFTGlobalCustomizationsRepo:
+    Type: AWS::CodeCommit::Repository
+    Properties:
+      RepositoryName: chukky-ct-aft-global-customizations
+      RepositoryDescription: >
+        Global customizations applied to ALL AFT-provisioned accounts.
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  AFTAccountProvisioningCustomizationsRepo:
+    Type: AWS::CodeCommit::Repository
+    Properties:
+      RepositoryName: chukky-ct-aft-account-provisioning-customizations
+      RepositoryDescription: >
+        Terraform customizations for the account provisioning process.
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # 4. DynamoDB Table — AFT account request tracking
+  #---------------------------------------------------------------------------
+  AFTRequestTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: chukky-ct-aft-request
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: status-index
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # 5. Step Functions State Machine — AFT Orchestration
+  #---------------------------------------------------------------------------
+  AFTStateMachineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: chukky-ct-aft-state-machine-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: states.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: AFTStateMachinePolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - lambda:InvokeFunction
+                Resource: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:chukky-ct-aft-*"
+              - Effect: Allow
+                Action:
+                  - codebuild:StartBuild
+                  - codebuild:BatchGetBuilds
+                Resource: !Sub "arn:aws:codebuild:${AWS::Region}:${AWS::AccountId}:project/chukky-ct-aft-*"
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:GetItem
+                Resource: !GetAtt AFTRequestTable.Arn
+              - Effect: Allow
+                Action:
+                  - sns:Publish
+                Resource: !Ref AFTNotificationTopic
+
+  AFTStateMachine:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      StateMachineName: chukky-ct-aft-account-provisioning
+      RoleArn: !GetAtt AFTStateMachineRole.Arn
+      DefinitionString: !Sub |
+        {
+          "Comment": "AFT Account Provisioning Workflow",
+          "StartAt": "ValidateRequest",
+          "States": {
+            "ValidateRequest": {
+              "Type": "Task",
+              "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:chukky-ct-aft-validate-request",
+              "Next": "CreateAccount",
+              "Catch": [{
+                "ErrorEquals": ["States.ALL"],
+                "Next": "NotifyFailure"
+              }]
+            },
+            "CreateAccount": {
+              "Type": "Task",
+              "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:chukky-ct-aft-create-account",
+              "Next": "WaitForAccountCreation",
+              "Catch": [{
+                "ErrorEquals": ["States.ALL"],
+                "Next": "NotifyFailure"
+              }]
+            },
+            "WaitForAccountCreation": {
+              "Type": "Wait",
+              "Seconds": 60,
+              "Next": "CheckAccountStatus"
+            },
+            "CheckAccountStatus": {
+              "Type": "Task",
+              "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:chukky-ct-aft-check-account-status",
+              "Next": "IsAccountReady",
+              "Catch": [{
+                "ErrorEquals": ["States.ALL"],
+                "Next": "NotifyFailure"
+              }]
+            },
+            "IsAccountReady": {
+              "Type": "Choice",
+              "Choices": [{
+                "Variable": "$.status",
+                "StringEquals": "SUCCEEDED",
+                "Next": "ApplyCustomizations"
+              }, {
+                "Variable": "$.status",
+                "StringEquals": "FAILED",
+                "Next": "NotifyFailure"
+              }],
+              "Default": "WaitForAccountCreation"
+            },
+            "ApplyCustomizations": {
+              "Type": "Task",
+              "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:chukky-ct-aft-apply-customizations",
+              "Next": "NotifySuccess",
+              "Catch": [{
+                "ErrorEquals": ["States.ALL"],
+                "Next": "NotifyFailure"
+              }]
+            },
+            "NotifySuccess": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::sns:publish",
+              "Parameters": {
+                "TopicArn": "${AFTNotificationTopic}",
+                "Message.$": "States.Format('AFT account provisioning succeeded for account: {}', $.accountId)"
+              },
+              "End": true
+            },
+            "NotifyFailure": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::sns:publish",
+              "Parameters": {
+                "TopicArn": "${AFTNotificationTopic}",
+                "Message.$": "States.Format('AFT account provisioning FAILED: {}', $.error)"
+              },
+              "End": true
+            }
+          }
+        }
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # 6. SNS Notification Topic
+  #---------------------------------------------------------------------------
+  AFTNotificationTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: chukky-ct-aft-notifications
+      KmsMasterKeyId: alias/aws/sns
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # 7. SSM Parameters — AFT configuration stored centrally
+  #---------------------------------------------------------------------------
+  AFTConfigCTAccountId:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /aft/config/ct-management-account-id
+      Type: String
+      Value: !Ref CTManagementAccountId
+      Description: Control Tower management account ID
+
+  AFTConfigAuditAccountId:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /aft/config/audit-account-id
+      Type: String
+      Value: !Ref AuditAccountId
+
+  AFTConfigLogArchiveAccountId:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /aft/config/log-archive-account-id
+      Type: String
+      Value: !Ref LogArchiveAccountId
+
+  AFTConfigTerraformVersion:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /aft/config/terraform-version
+      Type: String
+      Value: !Ref TerraformVersion
+
+###############################################################################
+# OUTPUTS
+###############################################################################
+Outputs:
+  AFTVpcId:
+    Description: AFT VPC ID
+    Value: !Ref AFTVPC
+    Export:
+      Name: chukky-ct-aft-vpc-id
+
+  AccountRequestRepoCloneUrl:
+    Description: Clone URL for account request repository
+    Value: !GetAtt AFTAccountRequestRepo.CloneUrlHttp
+    Export:
+      Name: chukky-ct-aft-account-request-repo
+
+  AccountCustomizationsRepoCloneUrl:
+    Description: Clone URL for account customizations repository
+    Value: !GetAtt AFTAccountCustomizationsRepo.CloneUrlHttp
+
+  GlobalCustomizationsRepoCloneUrl:
+    Description: Clone URL for global customizations repository
+    Value: !GetAtt AFTGlobalCustomizationsRepo.CloneUrlHttp
+
+  StateMachineArn:
+    Description: AFT Step Functions state machine ARN
+    Value: !GetAtt AFTStateMachine.Arn
+    Export:
+      Name: chukky-ct-aft-state-machine-arn
+
+  AFTRequestTableName:
+    Description: DynamoDB table for AFT requests
+    Value: !Ref AFTRequestTable

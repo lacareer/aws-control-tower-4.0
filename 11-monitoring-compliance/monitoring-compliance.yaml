@@ -1,0 +1,420 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Chukky-CT Module 11 — Monitoring & Compliance.
+  Deploys centralized monitoring: Config Aggregator, CloudWatch dashboards,
+  Security Hub, compliance SNS alerts, and cost anomaly detection.
+  Workshop: https://catalog.workshops.aws/control-tower/en-US/full-environment
+
+###############################################################################
+# PARAMETERS
+###############################################################################
+Parameters:
+  AlertEmail:
+    Type: String
+    Description: Email for compliance and security alerts
+    AllowedPattern: "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"
+
+  AuditAccountId:
+    Type: String
+    Description: Audit/Security Tooling account ID
+    AllowedPattern: "^\\d{12}$"
+
+###############################################################################
+# RESOURCES
+###############################################################################
+Resources:
+
+  #---------------------------------------------------------------------------
+  # 1. Config Aggregator — organization-wide compliance view
+  #---------------------------------------------------------------------------
+  OrganizationConfigAggregator:
+    Type: AWS::Config::ConfigurationAggregator
+    Properties:
+      ConfigurationAggregatorName: chukky-ct-org-aggregator
+      OrganizationAggregationSource:
+        RoleArn: !GetAtt ConfigAggregatorRole.Arn
+        AllAwsRegions: true
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  ConfigAggregatorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: chukky-ct-config-aggregator-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: config.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSConfigRoleForOrganizations
+
+  #---------------------------------------------------------------------------
+  # 2. Security Hub — centralized security findings
+  #---------------------------------------------------------------------------
+  SecurityHub:
+    Type: AWS::SecurityHub::Hub
+    Properties:
+      Tags:
+        Project: chukky-ct
+
+  # Enable AWS Foundational Security Best Practices standard
+  SecurityHubFoundationalStandard:
+    Type: AWS::SecurityHub::Standard
+    DependsOn: SecurityHub
+    Properties:
+      StandardsArn: !Sub "arn:aws:securityhub:${AWS::Region}::standards/aws-foundational-security-best-practices/v/1.0.0"
+
+  # Enable CIS AWS Foundations Benchmark
+  SecurityHubCISStandard:
+    Type: AWS::SecurityHub::Standard
+    DependsOn: SecurityHub
+    Properties:
+      StandardsArn: !Sub "arn:aws:securityhub:::ruleset/cis-aws-foundations-benchmark/v/1.4.0"
+
+  #---------------------------------------------------------------------------
+  # 3. SNS Topics for different alert severities
+  #---------------------------------------------------------------------------
+  CriticalAlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: chukky-ct-critical-alerts
+      KmsMasterKeyId: alias/aws/sns
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: Severity
+          Value: critical
+
+  CriticalAlertSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref CriticalAlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  WarningAlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: chukky-ct-warning-alerts
+      KmsMasterKeyId: alias/aws/sns
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: Severity
+          Value: warning
+
+  WarningAlertSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref WarningAlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  #---------------------------------------------------------------------------
+  # 4. CloudWatch Dashboard — Organization Compliance Overview
+  #---------------------------------------------------------------------------
+  ComplianceDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: chukky-ct-compliance-overview
+      DashboardBody: !Sub
+        - |
+          {
+            "widgets": [
+              {
+                "type": "text",
+                "x": 0, "y": 0, "width": 24, "height": 2,
+                "properties": {
+                  "markdown": "# 🏢 Chukky-CT Organization Compliance Dashboard\n**Organization:** ${OrganizationId} | **Region:** ${AWS::Region}"
+                }
+              },
+              {
+              "type": "metric",
+              "x": 0, "y": 2, "width": 8, "height": 6,
+              "properties": {
+                "title": "Config Rule Compliance",
+                "metrics": [
+                  ["AWS/Config", "ComplianceByConfigRule", "ComplianceType", "COMPLIANT", {"stat": "Sum", "label": "Compliant"}],
+                  ["AWS/Config", "ComplianceByConfigRule", "ComplianceType", "NON_COMPLIANT", {"stat": "Sum", "label": "Non-Compliant"}]
+                ],
+                "view": "pie",
+                "region": "${AWS::Region}",
+                "period": 86400
+              }
+            },
+            {
+              "type": "metric",
+              "x": 8, "y": 2, "width": 8, "height": 6,
+              "properties": {
+                "title": "Security Hub Findings (Last 24h)",
+                "metrics": [
+                  ["AWS/SecurityHub", "Findings", "Severity", "CRITICAL", {"stat": "Sum"}],
+                  ["AWS/SecurityHub", "Findings", "Severity", "HIGH", {"stat": "Sum"}],
+                  ["AWS/SecurityHub", "Findings", "Severity", "MEDIUM", {"stat": "Sum"}]
+                ],
+                "view": "bar",
+                "region": "${AWS::Region}",
+                "period": 86400
+              }
+            },
+            {
+              "type": "metric",
+              "x": 16, "y": 2, "width": 8, "height": 6,
+              "properties": {
+                "title": "GuardDuty Findings",
+                "metrics": [
+                  ["AWS/GuardDuty", "FindingsCount", "Severity", "High", {"stat": "Sum"}],
+                  ["AWS/GuardDuty", "FindingsCount", "Severity", "Medium", {"stat": "Sum"}],
+                  ["AWS/GuardDuty", "FindingsCount", "Severity", "Low", {"stat": "Sum"}]
+                ],
+                "view": "timeSeries",
+                "region": "${AWS::Region}",
+                "period": 3600
+              }
+            },
+            {
+              "type": "metric",
+              "x": 0, "y": 8, "width": 12, "height": 6,
+              "properties": {
+                "title": "CloudTrail Events (Mgmt Account)",
+                "metrics": [
+                  ["AWS/CloudTrail", "EventCount", {"stat": "Sum"}]
+                ],
+                "view": "timeSeries",
+                "region": "${AWS::Region}",
+                "period": 3600
+              }
+            },
+            {
+              "type": "metric",
+              "x": 12, "y": 8, "width": 12, "height": 6,
+              "properties": {
+                "title": "IAM Authentication Events",
+                "metrics": [
+                  ["AWS/CloudTrail", "ConsoleSignInSuccessCount", {"stat": "Sum", "label": "Successful Logins"}],
+                  ["AWS/CloudTrail", "ConsoleSignInFailureCount", {"stat": "Sum", "label": "Failed Logins"}]
+                ],
+                "view": "timeSeries",
+                "region": "${AWS::Region}",
+                "period": 3600
+              }
+            },
+            {
+              "type": "log",
+              "x": 0, "y": 14, "width": 24, "height": 6,
+              "properties": {
+                "title": "Recent CT Lifecycle Events",
+                "query": "SOURCE '/aws/events/chukky-ct' | fields @timestamp, detail.eventName, detail.serviceEventDetails | sort @timestamp desc | limit 20",
+                "region": "${AWS::Region}",
+                "view": "table"
+              }
+            }
+          ]
+        }
+        - OrganizationId: !ImportValue chukky-ct-organization-id
+
+  #---------------------------------------------------------------------------
+  # 5. CloudWatch Alarms — Critical compliance violations
+  #---------------------------------------------------------------------------
+  NonCompliantResourcesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: chukky-ct-non-compliant-resources
+      AlarmDescription: >
+        Alert when non-compliant resources are detected by Config rules.
+      Namespace: AWS/Config
+      MetricName: ComplianceByConfigRule
+      Dimensions:
+        - Name: ComplianceType
+          Value: NON_COMPLIANT
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref CriticalAlertTopic
+      TreatMissingData: notBreaching
+
+  RootLoginAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: chukky-ct-root-login-detected
+      AlarmDescription: Alert on any root user console login
+      Namespace: AWS/CloudTrail
+      MetricName: RootAccountUsage
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref CriticalAlertTopic
+      TreatMissingData: notBreaching
+
+  #---------------------------------------------------------------------------
+  # 6. CloudWatch Metric Filters — custom metrics from CloudTrail
+  #---------------------------------------------------------------------------
+  CloudTrailLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/cloudtrail/chukky-ct-organization
+      RetentionInDays: 365
+
+  # Metric filter: Root account usage
+  RootAccountUsageFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref CloudTrailLogGroup
+      FilterPattern: >
+        { $.userIdentity.type = "Root" && $.userIdentity.invokedBy NOT EXISTS
+          && $.eventType != "AwsServiceEvent" }
+      MetricTransformations:
+        - MetricNamespace: AWS/CloudTrail
+          MetricName: RootAccountUsage
+          MetricValue: "1"
+
+  # Metric filter: Unauthorized API calls
+  UnauthorizedAPICallsFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref CloudTrailLogGroup
+      FilterPattern: >
+        { ($.errorCode = "*UnauthorizedAccess") ||
+          ($.errorCode = "AccessDenied*") }
+      MetricTransformations:
+        - MetricNamespace: ChukkyCT/Security
+          MetricName: UnauthorizedAPICalls
+          MetricValue: "1"
+
+  UnauthorizedAPICallsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: chukky-ct-unauthorized-api-calls
+      AlarmDescription: Alert on excessive unauthorized API calls
+      Namespace: ChukkyCT/Security
+      MetricName: UnauthorizedAPICalls
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 10
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref WarningAlertTopic
+      TreatMissingData: notBreaching
+
+  # Metric filter: Console logins without MFA
+  ConsoleLoginNoMFAFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref CloudTrailLogGroup
+      FilterPattern: >
+        { ($.eventName = "ConsoleLogin") &&
+          ($.additionalEventData.MFAUsed != "Yes") }
+      MetricTransformations:
+        - MetricNamespace: ChukkyCT/Security
+          MetricName: ConsoleLoginWithoutMFA
+          MetricValue: "1"
+
+  ConsoleLoginNoMFAAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: chukky-ct-console-login-no-mfa
+      AlarmDescription: Alert on console logins without MFA
+      Namespace: ChukkyCT/Security
+      MetricName: ConsoleLoginWithoutMFA
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref CriticalAlertTopic
+      TreatMissingData: notBreaching
+
+  #---------------------------------------------------------------------------
+  # 7. Cost Anomaly Detection
+  #---------------------------------------------------------------------------
+  CostAnomalyMonitor:
+    Type: AWS::CE::AnomalyMonitor
+    Properties:
+      MonitorName: chukky-ct-cost-anomaly
+      MonitorType: DIMENSIONAL
+      MonitorDimension: SERVICE
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  CostAnomalySubscription:
+    Type: AWS::CE::AnomalySubscription
+    Properties:
+      SubscriptionName: chukky-ct-cost-anomaly-alerts
+      Frequency: DAILY
+      MonitorArnList:
+        - !Ref CostAnomalyMonitor
+      Subscribers:
+        - Type: EMAIL
+          Address: !Ref AlertEmail
+      Threshold: 100
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # 8. AWS Trusted Advisor — Organizational view (requires Business/Enterprise)
+  #---------------------------------------------------------------------------
+  TrustedAdvisorRefreshRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: chukky-ct-trusted-advisor-refresh
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: TrustedAdvisorRefresh
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - support:RefreshTrustedAdvisorCheck
+                  - trustedadvisor:RefreshCheck
+                Resource: "*"
+
+###############################################################################
+# OUTPUTS
+###############################################################################
+Outputs:
+  ConfigAggregatorName:
+    Description: Organization Config Aggregator name
+    Value: !Ref OrganizationConfigAggregator
+    Export:
+      Name: chukky-ct-config-aggregator
+
+  SecurityHubArn:
+    Description: Security Hub ARN
+    Value: !Ref SecurityHub
+
+  DashboardUrl:
+    Description: Compliance dashboard URL
+    Value: !Sub "https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards/dashboard/chukky-ct-compliance-overview"
+
+  CriticalAlertTopicArn:
+    Description: SNS topic for critical alerts
+    Value: !Ref CriticalAlertTopic
+    Export:
+      Name: chukky-ct-critical-alert-topic
+
+  WarningAlertTopicArn:
+    Description: SNS topic for warning alerts
+    Value: !Ref WarningAlertTopic
+    Export:
+      Name: chukky-ct-warning-alert-topic

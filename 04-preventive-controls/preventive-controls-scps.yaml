@@ -1,0 +1,390 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Chukky-CT Module 04 — Preventive Controls (Service Control Policies).
+  Implements SCPs that prevent actions organization-wide before they happen.
+  Covers: deny root usage, region restriction, deny leaving org, protect
+  guardrail resources, and more.
+
+###############################################################################
+# PARAMETERS
+###############################################################################
+Parameters:
+  AllowedRegions:
+    Type: CommaDelimitedList
+    Default: "us-east-1,us-west-2,ca-central-1"
+    Description: AWS Regions allowed for use (all others denied)
+
+  TargetOUIds:
+    Type: CommaDelimitedList
+    Description: OU IDs to attach these SCPs to (comma-separated)
+
+  ProductionOUId:
+    Type: String
+    Description: Production OU ID for stricter controls
+
+###############################################################################
+# RESOURCES
+###############################################################################
+Resources:
+
+  #---------------------------------------------------------------------------
+  # SCP 1: Deny Root Account Usage
+  # Prevents use of the root user in member accounts.
+  #---------------------------------------------------------------------------
+  DenyRootUserSCP:
+    Type: AWS::Organizations::Policy
+    Properties:
+      Name: chukky-ct-deny-root-user
+      Description: >
+        Deny all actions by the root user in member accounts.
+        Root should never be used for day-to-day operations.
+      Type: SERVICE_CONTROL_POLICY
+      Content:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyRootUser
+            Effect: Deny
+            Action: "*"
+            Resource: "*"
+            Condition:
+              StringLike:
+                "aws:PrincipalArn": "arn:aws:iam::*:root"
+      TargetIds: !Ref TargetOUIds
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: ControlType
+          Value: preventive
+
+  #---------------------------------------------------------------------------
+  # SCP 2: Region Restriction
+  #
+  # *** CT LZ v4.0 NOTE: If you enabled regionDeny in the v4.0 landing zone
+  # manifest (Module 01), CT manages this guardrail automatically and you
+  # do NOT need this SCP. It is kept here as a reference for environments
+  # running LZ < v4.0 or where CT regionDeny is disabled. ***
+  #---------------------------------------------------------------------------
+  RegionRestrictionSCP:
+    Type: AWS::Organizations::Policy
+    Properties:
+      Name: chukky-ct-region-restriction
+      Description: >
+        Restrict all AWS API calls to approved regions only.
+        Global services (IAM, STS, S3-global, etc.) are excluded.
+        NOTE: Superseded by CT v4.0 regionDeny when enabled.
+      Type: SERVICE_CONTROL_POLICY
+      Content:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyNonApprovedRegions
+            Effect: Deny
+            NotAction:
+              # Global services that must remain accessible
+              - "a4b:*"
+              - "acm:*"
+              - "aws-marketplace-management:*"
+              - "aws-marketplace:*"
+              - "aws-portal:*"
+              - "budgets:*"
+              - "ce:*"
+              - "chime:*"
+              - "cloudfront:*"
+              - "config:*"
+              - "cur:*"
+              - "directconnect:*"
+              - "ec2:DescribeRegions"
+              - "ec2:DescribeTransitGateways"
+              - "ec2:DescribeVpnGateways"
+              - "fms:*"
+              - "globalaccelerator:*"
+              - "health:*"
+              - "iam:*"
+              - "importexport:*"
+              - "kms:*"
+              - "mobileanalytics:*"
+              - "networkmanager:*"
+              - "organizations:*"
+              - "pricing:*"
+              - "route53:*"
+              - "route53domains:*"
+              - "route53-recovery-cluster:*"
+              - "route53-recovery-control-config:*"
+              - "route53-recovery-readiness:*"
+              - "s3:GetBucketLocation"
+              - "s3:ListAllMyBuckets"
+              - "shield:*"
+              - "sts:*"
+              - "support:*"
+              - "trustedadvisor:*"
+              - "waf-regional:*"
+              - "waf:*"
+              - "wafv2:*"
+              - "wellarchitected:*"
+            Resource: "*"
+            Condition:
+              StringNotEquals:
+                "aws:RequestedRegion": !Ref AllowedRegions
+      TargetIds: !Ref TargetOUIds
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: ControlType
+          Value: preventive
+
+  #---------------------------------------------------------------------------
+  # SCP 3: Deny Leaving Organization
+  # Prevent accounts from leaving the organization.
+  #---------------------------------------------------------------------------
+  DenyLeaveOrganizationSCP:
+    Type: AWS::Organizations::Policy
+    Properties:
+      Name: chukky-ct-deny-leave-org
+      Description: Prevent member accounts from leaving the organization
+      Type: SERVICE_CONTROL_POLICY
+      Content:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyLeaveOrg
+            Effect: Deny
+            Action:
+              - "organizations:LeaveOrganization"
+            Resource: "*"
+      TargetIds: !Ref TargetOUIds
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: ControlType
+          Value: preventive
+
+  #---------------------------------------------------------------------------
+  # SCP 4: Protect Control Tower / Guardrail Resources
+  # Prevent tampering with CT-managed resources.
+  #---------------------------------------------------------------------------
+  ProtectGuardrailResourcesSCP:
+    Type: AWS::Organizations::Policy
+    Properties:
+      Name: chukky-ct-protect-guardrails
+      Description: >
+        Prevent modification or deletion of Control Tower managed resources
+        including Config rules, CloudTrail, and CT IAM roles.
+      Type: SERVICE_CONTROL_POLICY
+      Content:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: ProtectCTCloudTrail
+            Effect: Deny
+            Action:
+              - "cloudtrail:DeleteTrail"
+              - "cloudtrail:PutEventSelectors"
+              - "cloudtrail:StopLogging"
+              - "cloudtrail:UpdateTrail"
+            Resource:
+              - "arn:aws:cloudtrail:*:*:trail/aws-controltower-*"
+          - Sid: ProtectCTConfigRules
+            Effect: Deny
+            Action:
+              - "config:DeleteConfigRule"
+              - "config:DeleteConfigurationRecorder"
+              - "config:DeleteDeliveryChannel"
+              - "config:DeleteRetentionConfiguration"
+              - "config:PutConfigRule"
+              - "config:PutConfigurationRecorder"
+              - "config:PutDeliveryChannel"
+              - "config:PutRetentionConfiguration"
+              - "config:StopConfigurationRecorder"
+            Resource: "*"
+            Condition:
+              StringEquals:
+                "aws:ResourceTag/aws-control-tower": "managed-by-control-tower"
+          - Sid: ProtectCTIAMRoles
+            Effect: Deny
+            Action:
+              - "iam:AttachRolePolicy"
+              - "iam:CreateRole"
+              - "iam:DeleteRole"
+              - "iam:DeleteRolePermissionsBoundary"
+              - "iam:DeleteRolePolicy"
+              - "iam:DetachRolePolicy"
+              - "iam:PutRolePermissionsBoundary"
+              - "iam:PutRolePolicy"
+              - "iam:UpdateAssumeRolePolicy"
+              - "iam:UpdateRole"
+              - "iam:UpdateRoleDescription"
+            Resource:
+              - "arn:aws:iam::*:role/aws-controltower-*"
+              - "arn:aws:iam::*:role/AWSControlTower*"
+          - Sid: ProtectCTLambda
+            Effect: Deny
+            Action:
+              - "lambda:AddPermission"
+              - "lambda:CreateEventSourceMapping"
+              - "lambda:CreateFunction"
+              - "lambda:DeleteEventSourceMapping"
+              - "lambda:DeleteFunction"
+              - "lambda:DeleteFunctionConcurrency"
+              - "lambda:PutFunctionConcurrency"
+              - "lambda:RemovePermission"
+              - "lambda:UpdateEventSourceMapping"
+              - "lambda:UpdateFunctionCode"
+              - "lambda:UpdateFunctionConfiguration"
+            Resource:
+              - "arn:aws:lambda:*:*:function:aws-controltower-*"
+      TargetIds: !Ref TargetOUIds
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: ControlType
+          Value: preventive
+
+  #---------------------------------------------------------------------------
+  # SCP 5: Deny S3 Public Access (Production only)
+  # Strictly prevent public S3 in production.
+  #---------------------------------------------------------------------------
+  DenyS3PublicAccessSCP:
+    Type: AWS::Organizations::Policy
+    Properties:
+      Name: chukky-ct-deny-s3-public
+      Description: >
+        Deny S3 operations that would make buckets or objects public.
+        Applied to Production OU only.
+      Type: SERVICE_CONTROL_POLICY
+      Content:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyS3PublicAccess
+            Effect: Deny
+            Action:
+              - "s3:PutBucketPublicAccessBlock"
+            Resource: "*"
+            Condition:
+              StringNotEquals:
+                "s3:PublicAccessBlockConfiguration/BlockPublicAcls": "true"
+          - Sid: DenyPublicBucketPolicy
+            Effect: Deny
+            Action:
+              - "s3:PutBucketPolicy"
+            Resource: "*"
+            Condition:
+              StringEquals:
+                "s3:PublicAccessBlockConfiguration/RestrictPublicBuckets": "false"
+      TargetIds:
+        - !Ref ProductionOUId
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: ControlType
+          Value: preventive
+        - Key: Scope
+          Value: production
+
+  #---------------------------------------------------------------------------
+  # SCP 6: Deny Disabling EBS Encryption
+  # Ensure EBS default encryption cannot be turned off.
+  #---------------------------------------------------------------------------
+  DenyDisableEBSEncryptionSCP:
+    Type: AWS::Organizations::Policy
+    Properties:
+      Name: chukky-ct-deny-disable-ebs-encryption
+      Description: Prevent disabling EBS default encryption
+      Type: SERVICE_CONTROL_POLICY
+      Content:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyDisableEBSEncryption
+            Effect: Deny
+            Action:
+              - "ec2:DisableEbsEncryptionByDefault"
+            Resource: "*"
+      TargetIds: !Ref TargetOUIds
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: ControlType
+          Value: preventive
+
+  #---------------------------------------------------------------------------
+  # SCP 7: Deny Unencrypted S3 Object Uploads
+  #---------------------------------------------------------------------------
+  DenyUnencryptedS3UploadsSCP:
+    Type: AWS::Organizations::Policy
+    Properties:
+      Name: chukky-ct-deny-unencrypted-s3-uploads
+      Description: Deny S3 PutObject without server-side encryption
+      Type: SERVICE_CONTROL_POLICY
+      Content:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyUnencryptedUploads
+            Effect: Deny
+            Action:
+              - "s3:PutObject"
+            Resource: "*"
+            Condition:
+              StringNotEquals:
+                "s3:x-amz-server-side-encryption":
+                  - "aws:kms"
+                  - "AES256"
+              "Null":
+                "s3:x-amz-server-side-encryption": "false"
+      TargetIds: !Ref TargetOUIds
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # SCP 8: Deny IAM User & Access Key Creation
+  # Enforce SSO/IAM Identity Center usage.
+  #---------------------------------------------------------------------------
+  DenyIAMUserCreationSCP:
+    Type: AWS::Organizations::Policy
+    Properties:
+      Name: chukky-ct-deny-iam-user-creation
+      Description: >
+        Prevent creation of IAM users and access keys.
+        All human access should use IAM Identity Center (SSO).
+      Type: SERVICE_CONTROL_POLICY
+      Content:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyIAMUserCreation
+            Effect: Deny
+            Action:
+              - "iam:CreateUser"
+              - "iam:CreateAccessKey"
+              - "iam:CreateLoginProfile"
+            Resource: "*"
+            Condition:
+              StringNotLike:
+                "aws:PrincipalArn":
+                  - "arn:aws:iam::*:role/aws-controltower-*"
+                  - "arn:aws:iam::*:role/AWSControlTower*"
+                  - "arn:aws:iam::*:role/stacksets-exec-*"
+      TargetIds:
+        - !Ref ProductionOUId
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+###############################################################################
+# OUTPUTS
+###############################################################################
+Outputs:
+  DenyRootUserSCPId:
+    Description: SCP ID — Deny Root User
+    Value: !Ref DenyRootUserSCP
+
+  RegionRestrictionSCPId:
+    Description: SCP ID — Region Restriction
+    Value: !Ref RegionRestrictionSCP
+
+  DenyLeaveOrgSCPId:
+    Description: SCP ID — Deny Leaving Org
+    Value: !Ref DenyLeaveOrganizationSCP
+
+  ProtectGuardrailsSCPId:
+    Description: SCP ID — Protect CT Resources
+    Value: !Ref ProtectGuardrailResourcesSCP
+
+  DenyS3PublicSCPId:
+    Description: SCP ID — Deny S3 Public Access
+    Value: !Ref DenyS3PublicAccessSCP

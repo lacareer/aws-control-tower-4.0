@@ -1,0 +1,533 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Chukky-CT Module 10 — Control Tower Lifecycle Events.
+  Responds to CT lifecycle events (CreateManagedAccount, UpdateManagedAccount,
+  etc.) via EventBridge rules and Lambda functions to apply custom baselines.
+  Workshop: https://catalog.workshops.aws/control-tower/en-US/full-environment
+
+###############################################################################
+# PARAMETERS
+###############################################################################
+Parameters:
+  NotificationEmail:
+    Type: String
+    Description: Email for lifecycle event notifications
+    AllowedPattern: "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"
+
+  BaselineStackSetNames:
+    Type: CommaDelimitedList
+    Default: "chukky-ct-security-baseline,chukky-ct-vpc-baseline"
+    Description: StackSet names to deploy on new account creation
+
+###############################################################################
+# RESOURCES
+###############################################################################
+Resources:
+
+  #---------------------------------------------------------------------------
+  # 1. SNS Topic for lifecycle event notifications
+  #---------------------------------------------------------------------------
+  LifecycleEventTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: chukky-ct-lifecycle-events
+      KmsMasterKeyId: alias/aws/sns
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  LifecycleEventSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref LifecycleEventTopic
+      Protocol: email
+      Endpoint: !Ref NotificationEmail
+
+  #---------------------------------------------------------------------------
+  # 2. Lambda Execution Role
+  #---------------------------------------------------------------------------
+  LifecycleEventLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: chukky-ct-lifecycle-event-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: LifecycleEventPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - organizations:DescribeAccount
+                  - organizations:ListTagsForResource
+                  - organizations:DescribeOrganizationalUnit
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - cloudformation:CreateStackInstances
+                  - cloudformation:DescribeStackSetOperation
+                  - cloudformation:ListStackInstances
+                Resource: !Sub "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stackset/*"
+              - Effect: Allow
+                Action:
+                  - sts:AssumeRole
+                Resource: "arn:aws:iam::*:role/AWSControlTowerExecution"
+              - Effect: Allow
+                Action:
+                  - sns:Publish
+                Resource: !Ref LifecycleEventTopic
+              - Effect: Allow
+                Action:
+                  - ssm:PutParameter
+                  - ssm:GetParameter
+                Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/org/*"
+              - Effect: Allow
+                Action:
+                  - ec2:EnableEbsEncryptionByDefault
+                  - ec2:GetEbsEncryptionByDefault
+                  - s3:PutAccountPublicAccessBlock
+                  - s3:GetAccountPublicAccessBlock
+                Resource: "*"
+
+  #---------------------------------------------------------------------------
+  # 3. Lambda — CreateManagedAccount Handler
+  #    Triggered when CT finishes provisioning a new account.
+  #---------------------------------------------------------------------------
+  CreateAccountHandler:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: chukky-ct-lifecycle-create-account
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 900
+      MemorySize: 256
+      Role: !GetAtt LifecycleEventLambdaRole.Arn
+      Environment:
+        Variables:
+          SNS_TOPIC_ARN: !Ref LifecycleEventTopic
+          BASELINE_STACKSETS: !Join [",", !Ref BaselineStackSetNames]
+      Code:
+        ZipFile: |
+          """
+          Control Tower Lifecycle Event Handler: CreateManagedAccount.
+
+          When a new account is created by CT, this function:
+          1. Logs the event and notifies the platform team
+          2. Assumes the AWSControlTowerExecution role in the new account
+          3. Enables EBS default encryption
+          4. Enables S3 account-level public access block
+          5. Adds the account to baseline StackSet instances
+          6. Stores account metadata in SSM Parameter Store
+          """
+          import boto3
+          import json
+          import os
+          import logging
+
+          logger = logging.getLogger()
+          logger.setLevel(logging.INFO)
+
+          sns = boto3.client('sns')
+          cfn = boto3.client('cloudformation')
+          orgs = boto3.client('organizations')
+          ssm = boto3.client('ssm')
+          sts = boto3.client('sts')
+
+          def assume_role(account_id, role_name='AWSControlTowerExecution'):
+              """Assume role in the new account."""
+              response = sts.assume_role(
+                  RoleArn=f'arn:aws:iam::{account_id}:role/{role_name}',
+                  RoleSessionName='chukky-ct-lifecycle'
+              )
+              credentials = response['Credentials']
+              return boto3.Session(
+                  aws_access_key_id=credentials['AccessKeyId'],
+                  aws_secret_access_key=credentials['SecretAccessKey'],
+                  aws_session_token=credentials['SessionToken']
+              )
+
+          def enable_ebs_encryption(session, region):
+              """Enable default EBS encryption in the target account."""
+              ec2 = session.client('ec2', region_name=region)
+              try:
+                  ec2.enable_ebs_encryption_by_default()
+                  logger.info(f"EBS default encryption enabled in {region}")
+              except Exception as e:
+                  logger.error(f"Failed to enable EBS encryption: {e}")
+
+          def enable_s3_public_access_block(session):
+              """Enable account-level S3 public access block."""
+              s3control = session.client('s3control')
+              try:
+                  account_id = session.client('sts').get_caller_identity()['Account']
+                  s3control.put_public_access_block(
+                      AccountId=account_id,
+                      PublicAccessBlockConfiguration={
+                          'BlockPublicAcls': True,
+                          'IgnorePublicAcls': True,
+                          'BlockPublicPolicy': True,
+                          'RestrictPublicBuckets': True,
+                      }
+                  )
+                  logger.info("S3 account-level public access block enabled")
+              except Exception as e:
+                  logger.error(f"Failed to enable S3 public access block: {e}")
+
+          def add_to_stacksets(account_id, ou_id):
+              """Add the new account to baseline StackSet instances."""
+              stackset_names = os.environ.get('BASELINE_STACKSETS', '').split(',')
+              for name in stackset_names:
+                  name = name.strip()
+                  if not name:
+                      continue
+                  try:
+                      cfn.create_stack_instances(
+                          StackSetName=name,
+                          DeploymentTargets={'Accounts': [account_id]},
+                          Regions=[os.environ.get('AWS_REGION', 'us-east-1')]
+                      )
+                      logger.info(f"Added {account_id} to StackSet {name}")
+                  except Exception as e:
+                      logger.error(f"Failed to add to StackSet {name}: {e}")
+
+          def store_account_metadata(account_id, account_name, ou_id):
+              """Store account info in SSM Parameter Store."""
+              ssm.put_parameter(
+                  Name=f'/org/accounts/{account_id}/name',
+                  Value=account_name,
+                  Type='String',
+                  Overwrite=True
+              )
+              ssm.put_parameter(
+                  Name=f'/org/accounts/{account_id}/ou',
+                  Value=ou_id,
+                  Type='String',
+                  Overwrite=True
+              )
+
+          def handler(event, context):
+              logger.info(f"Lifecycle event received: {json.dumps(event)}")
+
+              detail = event.get('detail', {})
+              service_detail = detail.get('serviceEventDetails', {})
+              ct_event = service_detail.get('createManagedAccountStatus', {})
+
+              account_id = ct_event.get('account', {}).get('accountId', '')
+              account_name = ct_event.get('account', {}).get('accountName', '')
+              ou_name = ct_event.get('organizationalUnit', {}).get('organizationalUnitName', '')
+              ou_id = ct_event.get('organizationalUnit', {}).get('organizationalUnitId', '')
+              status = ct_event.get('state', '')
+
+              logger.info(f"Account: {account_id} ({account_name}), OU: {ou_name}, Status: {status}")
+
+              if status != 'SUCCEEDED':
+                  sns.publish(
+                      TopicArn=os.environ['SNS_TOPIC_ARN'],
+                      Subject=f'CT Lifecycle: Account creation {status}',
+                      Message=f'Account {account_name} ({account_id}) creation status: {status}'
+                  )
+                  return {'statusCode': 200, 'body': f'Non-success status: {status}'}
+
+              # Apply baseline to new account
+              try:
+                  session = assume_role(account_id)
+                  region = os.environ.get('AWS_REGION', 'us-east-1')
+
+                  enable_ebs_encryption(session, region)
+                  enable_s3_public_access_block(session)
+                  add_to_stacksets(account_id, ou_id)
+                  store_account_metadata(account_id, account_name, ou_id)
+
+                  # Notify success
+                  sns.publish(
+                      TopicArn=os.environ['SNS_TOPIC_ARN'],
+                      Subject=f'CT Lifecycle: Account {account_name} baselined',
+                      Message=json.dumps({
+                          'accountId': account_id,
+                          'accountName': account_name,
+                          'ouName': ou_name,
+                          'actions': [
+                              'EBS default encryption enabled',
+                              'S3 public access blocked',
+                              'Added to baseline StackSets',
+                              'Metadata stored in SSM'
+                          ]
+                      }, indent=2)
+                  )
+              except Exception as e:
+                  logger.error(f"Error baselining account: {e}")
+                  sns.publish(
+                      TopicArn=os.environ['SNS_TOPIC_ARN'],
+                      Subject=f'CT Lifecycle: ERROR baselining {account_name}',
+                      Message=str(e)
+                  )
+                  raise
+
+              return {'statusCode': 200, 'body': f'Account {account_id} baselined successfully'}
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  CreateAccountLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${CreateAccountHandler}"
+      RetentionInDays: 90
+
+  #---------------------------------------------------------------------------
+  # 4. Lambda — UpdateManagedAccount Handler
+  #---------------------------------------------------------------------------
+  UpdateAccountHandler:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: chukky-ct-lifecycle-update-account
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 300
+      Role: !GetAtt LifecycleEventLambdaRole.Arn
+      Environment:
+        Variables:
+          SNS_TOPIC_ARN: !Ref LifecycleEventTopic
+      Code:
+        ZipFile: |
+          """
+          Control Tower Lifecycle Event Handler: UpdateManagedAccount.
+          Handles OU moves and account updates.
+          """
+          import boto3
+          import json
+          import os
+          import logging
+
+          logger = logging.getLogger()
+          logger.setLevel(logging.INFO)
+
+          sns = boto3.client('sns')
+
+          def handler(event, context):
+              logger.info(f"Update event: {json.dumps(event)}")
+
+              detail = event.get('detail', {})
+              service_detail = detail.get('serviceEventDetails', {})
+              ct_event = service_detail.get('updateManagedAccountStatus', {})
+
+              account_id = ct_event.get('account', {}).get('accountId', '')
+              account_name = ct_event.get('account', {}).get('accountName', '')
+              status = ct_event.get('state', '')
+
+              sns.publish(
+                  TopicArn=os.environ['SNS_TOPIC_ARN'],
+                  Subject=f'CT Lifecycle: Account {account_name} updated ({status})',
+                  Message=json.dumps({
+                      'event': 'UpdateManagedAccount',
+                      'accountId': account_id,
+                      'accountName': account_name,
+                      'status': status,
+                      'fullEvent': detail
+                  }, indent=2)
+              )
+              return {'statusCode': 200}
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # 5. Lambda — Drift Detection Handler
+  #---------------------------------------------------------------------------
+  DriftDetectionHandler:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: chukky-ct-lifecycle-drift-detection
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 300
+      Role: !GetAtt LifecycleEventLambdaRole.Arn
+      Environment:
+        Variables:
+          SNS_TOPIC_ARN: !Ref LifecycleEventTopic
+      Code:
+        ZipFile: |
+          """
+          Control Tower Drift Detection Handler.
+          Notifies when CT detects configuration drift.
+          """
+          import boto3
+          import json
+          import os
+          import logging
+
+          logger = logging.getLogger()
+          logger.setLevel(logging.INFO)
+          sns = boto3.client('sns')
+
+          def handler(event, context):
+              logger.info(f"Drift event: {json.dumps(event)}")
+
+              detail = event.get('detail', {})
+
+              sns.publish(
+                  TopicArn=os.environ['SNS_TOPIC_ARN'],
+                  Subject='CT ALERT: Configuration Drift Detected',
+                  Message=json.dumps({
+                      'event': 'ControlTowerDrift',
+                      'detail': detail,
+                      'action_required': 'Review and resolve drift in Control Tower console'
+                  }, indent=2)
+              )
+              return {'statusCode': 200}
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # 6. EventBridge Rules — Capture CT lifecycle events
+  #---------------------------------------------------------------------------
+
+  # Rule: CreateManagedAccount succeeded
+  CreateAccountEventRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: chukky-ct-lifecycle-create-account
+      Description: Trigger on Control Tower CreateManagedAccount lifecycle event
+      EventPattern:
+        source:
+          - aws.controltower
+        detail-type:
+          - "AWS Service Event via CloudTrail"
+        detail:
+          eventName:
+            - CreateManagedAccount
+          serviceEventDetails:
+            createManagedAccountStatus:
+              state:
+                - SUCCEEDED
+                - FAILED
+      Targets:
+        - Arn: !GetAtt CreateAccountHandler.Arn
+          Id: CreateAccountTarget
+
+  CreateAccountPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref CreateAccountHandler
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt CreateAccountEventRule.Arn
+
+  # Rule: UpdateManagedAccount
+  UpdateAccountEventRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: chukky-ct-lifecycle-update-account
+      Description: Trigger on Control Tower UpdateManagedAccount lifecycle event
+      EventPattern:
+        source:
+          - aws.controltower
+        detail-type:
+          - "AWS Service Event via CloudTrail"
+        detail:
+          eventName:
+            - UpdateManagedAccount
+      Targets:
+        - Arn: !GetAtt UpdateAccountHandler.Arn
+          Id: UpdateAccountTarget
+
+  UpdateAccountPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref UpdateAccountHandler
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt UpdateAccountEventRule.Arn
+
+  # Rule: Control Tower Drift
+  DriftEventRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: chukky-ct-lifecycle-drift-detection
+      Description: Trigger on Control Tower drift detection
+      EventPattern:
+        source:
+          - aws.controltower
+        detail-type:
+          - "AWS Service Event via CloudTrail"
+        detail:
+          eventName:
+            - DisableGuardrail
+            - EnableGuardrail
+            - SetupLandingZone
+            - UpdateLandingZone
+            - RegisterOrganizationalUnit
+            - DeregisterOrganizationalUnit
+      Targets:
+        - Arn: !GetAtt DriftDetectionHandler.Arn
+          Id: DriftTarget
+
+  DriftPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref DriftDetectionHandler
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt DriftEventRule.Arn
+
+  # Rule: GuardDuty findings (security event)
+  GuardDutyEventRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: chukky-ct-guardduty-findings
+      Description: Forward high-severity GuardDuty findings
+      EventPattern:
+        source:
+          - aws.guardduty
+        detail-type:
+          - "GuardDuty Finding"
+        detail:
+          severity:
+            - numeric: [">=", 7]
+      Targets:
+        - Arn: !Ref LifecycleEventTopic
+          Id: GuardDutyTarget
+
+  GuardDutyTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref LifecycleEventTopic
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowEventBridgePublish
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref LifecycleEventTopic
+
+###############################################################################
+# OUTPUTS
+###############################################################################
+Outputs:
+  CreateAccountHandlerArn:
+    Description: Lambda ARN for CreateManagedAccount handler
+    Value: !GetAtt CreateAccountHandler.Arn
+    Export:
+      Name: chukky-ct-lifecycle-create-handler-arn
+
+  LifecycleEventTopicArn:
+    Description: SNS topic for lifecycle event notifications
+    Value: !Ref LifecycleEventTopic
+    Export:
+      Name: chukky-ct-lifecycle-topic-arn
+
+  EventRules:
+    Description: EventBridge rules created
+    Value: "CreateAccount, UpdateAccount, Drift, GuardDuty"

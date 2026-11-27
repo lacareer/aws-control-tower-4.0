@@ -1,0 +1,478 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Chukky-CT Module 08 — Customizations for AWS Control Tower (CfCT).
+  Deploys a CodePipeline-based solution that applies custom CloudFormation
+  StackSets and SCPs across the organization using a manifest-driven approach.
+  Workshop: https://catalog.workshops.aws/control-tower/en-US/full-environment
+
+###############################################################################
+# PARAMETERS
+###############################################################################
+Parameters:
+  SourceBucketName:
+    Type: String
+    Default: ""
+    Description: S3 bucket name for CfCT source (custom_config.zip)
+
+  PipelineApprovalEmail:
+    Type: String
+    Description: Email for pipeline approval notifications
+    AllowedPattern: "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"
+
+  CodeBuildComputeType:
+    Type: String
+    Default: BUILD_GENERAL1_SMALL
+    AllowedValues:
+      - BUILD_GENERAL1_SMALL
+      - BUILD_GENERAL1_MEDIUM
+    Description: CodeBuild instance size
+
+###############################################################################
+# CONDITIONS
+###############################################################################
+Conditions:
+  CreateSourceBucket: !Equals [!Ref SourceBucketName, ""]
+
+###############################################################################
+# RESOURCES
+###############################################################################
+Resources:
+
+  #---------------------------------------------------------------------------
+  # 1. Source S3 Bucket — holds the CfCT manifest + templates
+  #---------------------------------------------------------------------------
+  CfCTSourceBucket:
+    Type: AWS::S3::Bucket
+    Condition: CreateSourceBucket
+    Properties:
+      BucketName: !Sub "chukky-ct-cfct-source-${AWS::AccountId}"
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # 2. Artifact Bucket — stores CodePipeline artifacts
+  #---------------------------------------------------------------------------
+  ArtifactBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "chukky-ct-cfct-artifacts-${AWS::AccountId}"
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: CleanupOldArtifacts
+            Status: Enabled
+            ExpirationInDays: 30
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # 3. KMS Key for pipeline encryption
+  #---------------------------------------------------------------------------
+  PipelineKMSKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: KMS key for CfCT pipeline artifacts
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: EnableRootAccess
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:aws:iam::${AWS::AccountId}:root"
+            Action: "kms:*"
+            Resource: "*"
+          - Sid: AllowCodePipeline
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt CfCTPipelineRole.Arn
+            Action:
+              - kms:Decrypt
+              - kms:DescribeKey
+              - kms:Encrypt
+              - kms:GenerateDataKey*
+              - kms:ReEncrypt*
+            Resource: "*"
+
+  PipelineKMSKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/chukky-ct-cfct-pipeline
+      TargetKeyId: !Ref PipelineKMSKey
+
+  #---------------------------------------------------------------------------
+  # 4. IAM Roles
+  #---------------------------------------------------------------------------
+  CfCTPipelineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: chukky-ct-cfct-pipeline-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: codepipeline.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: CfCTPipelinePolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                  - s3:PutObject
+                  - s3:GetBucketVersioning
+                Resource:
+                  - !Sub "arn:aws:s3:::${ArtifactBucket}/*"
+                  - !If
+                    - CreateSourceBucket
+                    - !Sub "arn:aws:s3:::${CfCTSourceBucket}/*"
+                    - !Sub "arn:aws:s3:::${SourceBucketName}/*"
+              - Effect: Allow
+                Action:
+                  - codebuild:BatchGetBuilds
+                  - codebuild:StartBuild
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - sns:Publish
+                Resource: !Ref ApprovalSNSTopic
+              - Effect: Allow
+                Action:
+                  - kms:Decrypt
+                  - kms:DescribeKey
+                  - kms:Encrypt
+                  - kms:GenerateDataKey*
+                Resource: !GetAtt PipelineKMSKey.Arn
+
+  CfCTCodeBuildRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: chukky-ct-cfct-codebuild-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: codebuild.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: CfCTCodeBuildPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/chukky-ct-cfct-*"
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource:
+                  - !Sub "arn:aws:s3:::${ArtifactBucket}/*"
+              - Effect: Allow
+                Action:
+                  - cloudformation:*
+                  - organizations:List*
+                  - organizations:Describe*
+                  - sts:AssumeRole
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - kms:Decrypt
+                  - kms:DescribeKey
+                  - kms:Encrypt
+                  - kms:GenerateDataKey*
+                Resource: !GetAtt PipelineKMSKey.Arn
+
+  #---------------------------------------------------------------------------
+  # 5. CodeBuild — Validate stage (lint + cfn-nag)
+  #---------------------------------------------------------------------------
+  CfCTValidateProject:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: chukky-ct-cfct-validate
+      Description: Validate CfCT manifest and CloudFormation templates
+      ServiceRole: !GetAtt CfCTCodeBuildRole.Arn
+      Artifacts:
+        Type: CODEPIPELINE
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: !Ref CodeBuildComputeType
+        Image: aws/codebuild/amazonlinux2-x86_64-standard:5.0
+      Source:
+        Type: CODEPIPELINE
+        BuildSpec: |
+          version: 0.2
+          phases:
+            install:
+              runtime-versions:
+                python: 3.12
+              commands:
+                - pip install cfn-lint taskcat
+                - gem install cfn-nag
+            build:
+              commands:
+                - echo "=== Validating CfCT Manifest ==="
+                - python -c "import yaml; yaml.safe_load(open('manifest.yaml'))"
+                - echo "=== Linting CloudFormation Templates ==="
+                - find templates/ -name "*.yaml" -exec cfn-lint {} \;
+                - echo "=== Running cfn-nag ==="
+                - find templates/ -name "*.yaml" -exec cfn_nag_scan --input-path {} \;
+                - echo "=== All validations passed ==="
+          artifacts:
+            files:
+              - "**/*"
+      EncryptionKey: !GetAtt PipelineKMSKey.Arn
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # 6. CodeBuild — Deploy stage (apply StackSets + SCPs)
+  #---------------------------------------------------------------------------
+  CfCTDeployProject:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: chukky-ct-cfct-deploy
+      Description: Deploy CfCT customizations via CloudFormation StackSets
+      ServiceRole: !GetAtt CfCTCodeBuildRole.Arn
+      Artifacts:
+        Type: CODEPIPELINE
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: !Ref CodeBuildComputeType
+        Image: aws/codebuild/amazonlinux2-x86_64-standard:5.0
+        EnvironmentVariables:
+          - Name: MANAGEMENT_ACCOUNT_ID
+            Value: !Ref "AWS::AccountId"
+      Source:
+        Type: CODEPIPELINE
+        BuildSpec: |
+          version: 0.2
+          phases:
+            install:
+              runtime-versions:
+                python: 3.12
+              commands:
+                - pip install pyyaml boto3
+            build:
+              commands:
+                - echo "=== Parsing CfCT Manifest ==="
+                - python deploy_cfct.py --manifest manifest.yaml
+            post_build:
+              commands:
+                - echo "=== Deployment Complete ==="
+      EncryptionKey: !GetAtt PipelineKMSKey.Arn
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # 7. SNS Topic for manual approval
+  #---------------------------------------------------------------------------
+  ApprovalSNSTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: chukky-ct-cfct-approval
+      KmsMasterKeyId: alias/aws/sns
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  ApprovalSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref ApprovalSNSTopic
+      Protocol: email
+      Endpoint: !Ref PipelineApprovalEmail
+
+  #---------------------------------------------------------------------------
+  # 8. CodePipeline — Source → Validate → Approve → Deploy
+  #---------------------------------------------------------------------------
+  CfCTPipeline:
+    Type: AWS::CodePipeline::Pipeline
+    Properties:
+      Name: chukky-ct-cfct-pipeline
+      RoleArn: !GetAtt CfCTPipelineRole.Arn
+      ArtifactStore:
+        Type: S3
+        Location: !Ref ArtifactBucket
+        EncryptionKey:
+          Id: !GetAtt PipelineKMSKey.Arn
+          Type: KMS
+      Stages:
+        # Stage 1: Source — triggered by S3 upload
+        - Name: Source
+          Actions:
+            - Name: S3Source
+              ActionTypeId:
+                Category: Source
+                Owner: AWS
+                Provider: S3
+                Version: "1"
+              Configuration:
+                S3Bucket: !If
+                  - CreateSourceBucket
+                  - !Ref CfCTSourceBucket
+                  - !Ref SourceBucketName
+                S3ObjectKey: custom_config.zip
+                PollForSourceChanges: false
+              OutputArtifacts:
+                - Name: SourceArtifact
+              RunOrder: 1
+
+        # Stage 2: Validate — lint and scan templates
+        - Name: Validate
+          Actions:
+            - Name: ValidateTemplates
+              ActionTypeId:
+                Category: Build
+                Owner: AWS
+                Provider: CodeBuild
+                Version: "1"
+              Configuration:
+                ProjectName: !Ref CfCTValidateProject
+              InputArtifacts:
+                - Name: SourceArtifact
+              OutputArtifacts:
+                - Name: ValidatedArtifact
+              RunOrder: 1
+
+        # Stage 3: Manual Approval
+        - Name: Approval
+          Actions:
+            - Name: ManualApproval
+              ActionTypeId:
+                Category: Approval
+                Owner: AWS
+                Provider: Manual
+                Version: "1"
+              Configuration:
+                NotificationArn: !Ref ApprovalSNSTopic
+                CustomData: "Review CfCT changes before deploying to organization."
+              RunOrder: 1
+
+        # Stage 4: Deploy
+        - Name: Deploy
+          Actions:
+            - Name: DeployCfCT
+              ActionTypeId:
+                Category: Build
+                Owner: AWS
+                Provider: CodeBuild
+                Version: "1"
+              Configuration:
+                ProjectName: !Ref CfCTDeployProject
+              InputArtifacts:
+                - Name: ValidatedArtifact
+              OutputArtifacts:
+                - Name: DeployedArtifact
+              RunOrder: 1
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # 9. EventBridge Rule to trigger pipeline on S3 upload
+  #---------------------------------------------------------------------------
+  S3UploadEventRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: chukky-ct-cfct-s3-trigger
+      Description: Trigger CfCT pipeline when custom_config.zip is uploaded
+      EventPattern:
+        source:
+          - aws.s3
+        detail-type:
+          - "Object Created"
+        detail:
+          bucket:
+            name:
+              - !If
+                - CreateSourceBucket
+                - !Ref CfCTSourceBucket
+                - !Ref SourceBucketName
+          object:
+            key:
+              - prefix: "custom_config"
+      Targets:
+        - Arn: !Sub "arn:aws:codepipeline:${AWS::Region}:${AWS::AccountId}:${CfCTPipeline}"
+          Id: CfCTPipelineTarget
+          RoleArn: !GetAtt EventBridgePipelineRole.Arn
+
+  EventBridgePipelineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: chukky-ct-cfct-eventbridge-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: StartPipeline
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: codepipeline:StartPipelineExecution
+                Resource: !Sub "arn:aws:codepipeline:${AWS::Region}:${AWS::AccountId}:${CfCTPipeline}"
+
+###############################################################################
+# OUTPUTS
+###############################################################################
+Outputs:
+  PipelineName:
+    Description: CfCT CodePipeline name
+    Value: !Ref CfCTPipeline
+    Export:
+      Name: chukky-ct-cfct-pipeline-name
+
+  SourceBucketName:
+    Description: S3 bucket for CfCT source packages
+    Value: !If
+      - CreateSourceBucket
+      - !Ref CfCTSourceBucket
+      - !Ref SourceBucketName
+    Export:
+      Name: chukky-ct-cfct-source-bucket
+
+  ArtifactBucketName:
+    Description: S3 bucket for pipeline artifacts
+    Value: !Ref ArtifactBucket
+
+  PipelineUrl:
+    Description: Console URL for the CfCT pipeline
+    Value: !Sub "https://${AWS::Region}.console.aws.amazon.com/codesuite/codepipeline/pipelines/${CfCTPipeline}/view"
