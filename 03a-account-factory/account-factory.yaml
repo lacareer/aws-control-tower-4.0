@@ -80,7 +80,7 @@ Resources:
         - Name: "v1.0"
           Description: "Initial account baseline"
           Info:
-            LoadTemplateFromURL: !Sub "https://s3.amazonaws.com/chukky-ct-templates-${AWS::AccountId}/account-baseline.yaml"
+            LoadTemplateFromURL: !Sub "https://s3.amazonaws.com/chukky-ct-templates-${AWS::AccountId}/service-catalog-template.yaml"
           Type: CLOUD_FORMATION_TEMPLATE
       Tags:
         - Key: Project
@@ -141,7 +141,7 @@ Resources:
   SampleAccountProvision:
     Type: AWS::ServiceCatalog::CloudFormationProvisionedProduct
     Properties:
-      ProductName: "AWS Control Tower Account Factory"
+      ProductName: "AWS Control Tower Account Factory" 
       ProvisionedProductName: !Ref AccountName
       ProvisioningArtifactName: "v1.0"
       ProvisioningParameters:
@@ -277,3 +277,72 @@ Outputs:
     Value: !Ref AccountFactoryNotificationTopic
     Export:
       Name: chukky-ct-account-factory-sns-arn
+
+
+# AWSTemplateFormatVersion: "2010-09-09"
+# Description: >
+#   Minimal Account Factory — vends a new AWS account via
+#   Control Tower's built-in Service Catalog product.
+
+# Parameters:
+#   SSOUserEmail:
+#     Type: String
+#     Description: Email for the SSO user who will administer the new account
+#     AllowedPattern: "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"
+
+#   SSOUserFirstName:
+#     Type: String
+#     Default: "Platform"
+
+#   SSOUserLastName:
+#     Type: String
+#     Default: "Admin"
+
+#   ManagedOrganizationalUnit:
+#     Type: String
+#     Description: Target OU name or ID (e.g., "Sandbox" or "ou-xxxx-xxxxxxxx")
+
+#   AccountEmail:
+#     Type: String
+#     Description: Root email for the new account (must be unique across AWS)
+#     AllowedPattern: "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"
+
+#   AccountName:
+#     Type: String
+#     Description: Friendly name for the new account
+
+# Resources:
+#   #---------------------------------------------------------------------------
+#   # This is the only resource needed.
+#   # It calls Control Tower's BUILT-IN Account Factory product
+#   # (already provisioned by CT when you set up the landing zone).
+#   #---------------------------------------------------------------------------
+#   NewAccount:
+#     Type: AWS::ServiceCatalog::CloudFormationProvisionedProduct
+#     Properties:
+#       # This matches the product CT already created for you
+#       ProductName: "AWS Control Tower Account Factory"
+#       ProvisionedProductName: !Ref AccountName
+#       ProvisioningArtifactName: "AWS Control Tower Account Factory"
+#       ProvisioningParameters:
+#         - Key: SSOUserEmail
+#           Value: !Ref SSOUserEmail
+#         - Key: SSOUserFirstName
+#           Value: !Ref SSOUserFirstName
+#         - Key: SSOUserLastName
+#           Value: !Ref SSOUserLastName
+#         - Key: ManagedOrganizationalUnit
+#           Value: !Ref ManagedOrganizationalUnit
+#         - Key: AccountEmail
+#           Value: !Ref AccountEmail
+#         - Key: AccountName
+#           Value: !Ref AccountName
+
+# Outputs:
+#   ProvisionedProductId:
+#     Description: Service Catalog provisioned product ID
+#     Value: !Ref NewAccount
+
+#   ProvisionedProductStatus:
+#     Description: Status of the provisioned account
+#     Value: !GetAtt NewAccount.CloudformationStackArn

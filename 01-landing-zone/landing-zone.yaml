@@ -18,6 +18,7 @@ Parameters:
     Type: String
     # Default: "111111111111"
     Description: Please enter the actualAWS Account ID for the Audit (Security Tooling) account
+  
   LogArchiveAccountId:
     Type: String
     # Default: "222222222222"
@@ -39,23 +40,23 @@ Parameters:
     Default: 365
     Description: Retention for access-logging bucket
 
-  OrganizationTrailEnabled:
-    Type: String
-    Default: "true"
-    AllowedValues: ["true", "false"]
-    Description: >
-      Enable CT-managed organization-wide CloudTrail (v4.0 feature).
-      CT now creates and manages the org trail directly — no separate
-      CloudTrail resource needed.
+  # OrganizationTrailEnabled:
+  #   Type: String
+  #   Default: "true"
+  #   AllowedValues: ["true", "false"]
+  #   Description: >
+  #     Enable CT-managed organization-wide CloudTrail (v4.0 feature).
+  #     CT now creates and manages the org trail directly — no separate
+  #     CloudTrail resource needed.
 
-  RegionDenyEnabled:
-    Type: String
-    Default: "true"
-    AllowedValues: ["true", "false"]
-    Description: >
-      Enable CT-managed region deny control (v4.0 feature).
-      Replaces the manual region-restriction SCP. CT enforces the
-      governed-regions list as a preventive guardrail automatically.
+  # RegionDenyEnabled:
+  #   Type: String
+  #   Default: "true"
+  #   AllowedValues: ["true", "false"]
+  #   Description: >
+  #     Enable CT-managed region deny control (v4.0 feature).
+  #     Replaces the manual region-restriction SCP. CT enforces the
+  #     governed-regions list as a preventive guardrail automatically.
 
   IdentityCenterEnabled:
     Type: String
@@ -73,15 +74,58 @@ Parameters:
       Enable organization backup policy (v4.0 feature).
       When enabled, CT applies a backup policy to governed accounts.
 
-  SecurityOUName:
+  CentralizedLoggingEnabled:
     Type: String
-    Default: Security
-    Description: Name of the Security OU created by Control Tower
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >
+      Enable centralized logging (v4.0 feature).
+      When enabled, CT configures centralized logging for the organization.
 
-  SandboxOUName:
+  SecurityRolesEnabled:
     Type: String
-    Default: Sandbox
-    Description: Name of the Sandbox OU created by Control Tower
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >
+      Enable security roles (v4.0 feature).
+      When enabled, CT configures security roles for the organization.
+
+  # SecurityOUName:
+  #   Type: String
+  #   Default: Security
+  #   Description: Name of the Security OU created by Control Tower
+
+  # SandboxOUName:
+  #   Type: String
+  #   Default: Sandbox
+  #   Description: Name of the Sandbox OU created by Control Tower
+
+  # ── Backup prerequisite accounts ──────────────────────────────────────
+  # Both accounts must exist in your AWS Organization but must NOT be
+  # enrolled in Control Tower before you enable backup.
+  CentralBackupAccountId:
+    Type: String
+    Description: >
+      AWS Account ID for the Central Backup account.
+      Stores the central backup vault (aws-controltower-central-backupvault-*)
+      and cross-account backup copies in every governed region.
+    AllowedPattern: '^\d{12}$'
+    ConstraintDescription: Must be a 12-digit AWS account ID
+
+  BackupAdminAccountId:
+    Type: String
+    Description: >
+      AWS Account ID for the Backup Administrator (delegated admin) account.
+      Hosts Backup Audit Manager (BAM) report plans and aggregates all
+      backup monitoring data (restore jobs, copy jobs) in an S3 bucket.
+    AllowedPattern: '^\d{12}$'
+    ConstraintDescription: Must be a 12-digit AWS account ID  
+
+###############################################################################
+# CONDITIONS
+###############################################################################
+Conditions:
+  BackupIsEnabled: !Equals [!Ref BackupPolicyEnabled, "true"]      
 
 ###############################################################################
 # RESOURCES
@@ -103,14 +147,26 @@ Resources:
     Type: AWS::ControlTower::LandingZone
     Properties:
       Version: !Ref Version
+      # https://docs.aws.amazon.com/controltower/latest/userguide/lz-manifest-file.html
+      # https://docs.aws.amazon.com/controltower/latest/userguide/landing-zone-schemas.html
       Manifest:
+        accessManagement:
+          enabled: !Ref IdentityCenterEnabled
+        backup:
+          enabled: !Ref BackupPolicyEnabled
         governedRegions: !Ref GovernedRegions
-        organizationStructure:
-          security:
-            name: !Ref SecurityOUName
-          sandbox:
-            name: !Ref SandboxOUName
+        # ## if backup is set to true, comment out above backup property and add the following configuration will be applied
+        # # # make sure to have the BackupAdmin and Central Backup accounts created before enabling this configuration
+        # backup:
+        #   enabled: true
+        #   configurations:
+        #     centralBackup:
+        #       accountId: !Ref CentralBackupAccountId
+        #     backupAdmin:
+        #       accountId: !Ref BackupAdminAccountId
+        #     kmsKeyArn: !GetAtt LoggingKMSKey.Arn # or another key of your choice
         centralizedLogging:
+          enabled: !Ref CentralizedLoggingEnabled
           accountId: !Ref LogArchiveAccountId
           configurations:
             loggingBucket:
@@ -120,23 +176,15 @@ Resources:
             kmsKeyArn: !GetAtt LoggingKMSKey.Arn
         securityRoles:
           accountId: !Ref AuditAccountId
-        accessManagement:
-          enabled: true
-        # ── v4.0 Features ──────────────────────────────────────────────
-        cloudTrail:
-          # CT now manages the organization-wide CloudTrail trail directly.
-          # This replaces the need for a standalone AWS::CloudTrail::Trail.
-          enabled: !Ref OrganizationTrailEnabled
-        regionDeny:
-          # CT-managed region deny guardrail. Automatically blocks API calls
-          # outside governed regions, replacing manual region-restriction SCPs.
-          enabled: !Ref RegionDenyEnabled
-        identityCenter:
-          # IAM Identity Center (successor to AWS SSO) managed by CT.
-          enabled: !Ref IdentityCenterEnabled
-        backupPolicy:
-          # Organization-level AWS Backup policy (opt-in).
-          enabled: !Ref BackupPolicyEnabled
+          enabled: !Ref SecurityRolesEnabled
+        ## Not added to save cost on lab. Make sure to create the Centralized/Access Logging bucket and KMS key when you add it.
+        # config:
+        #   accountId: !Ref AuditAccountId
+        #   enabled: true
+        #   configurations:
+        #     loggingBucket: !Ref LoggingBucketRetentionDays
+        #     accessLoggingBucket: !Ref AccessLoggingBucketRetentionDays
+        #     kmsKeyArn: !GetAtt LoggingKMSKey.Arn
       Tags:
         - Key: Project
           Value: chukky-ct
@@ -145,74 +193,96 @@ Resources:
         - Key: LandingZoneVersion
           Value: "4.0"
 
-  #---------------------------------------------------------------------------
-  # 2. Centralized Logging Bucket (deployed to Log Archive account)
-  #    In a real deployment CT creates this automatically; this template
-  #    shows the concept for educational purposes.
-  #---------------------------------------------------------------------------
-  CentralizedLoggingBucket:
-    Type: AWS::S3::Bucket
-    DeletionPolicy: Retain
-    UpdateReplacePolicy: Retain
-    Properties:
-      BucketName: !Sub "chukky-ct-centralized-logs-${AWS::AccountId}"
-      VersioningConfiguration:
-        Status: Enabled
-      BucketEncryption:
-        ServerSideEncryptionConfiguration:
-          - ServerSideEncryptionByDefault:
-              SSEAlgorithm: aws:kms
-              KMSMasterKeyID: !GetAtt LoggingKMSKey.Arn
-      PublicAccessBlockConfiguration:
-        BlockPublicAcls: true
-        BlockPublicPolicy: true
-        IgnorePublicAcls: true
-        RestrictPublicBuckets: true
-      LifecycleConfiguration:
-        Rules:
-          - Id: RetentionRule
-            Status: Enabled
-            ExpirationInDays: !Ref LoggingBucketRetentionDays
-            Transitions:
-              - StorageClass: GLACIER
-                TransitionInDays: 90
-      ObjectLockEnabled: true
-      Tags:
-        - Key: Project
-          Value: chukky-ct
 
-  CentralizedLoggingBucketPolicy:
-    Type: AWS::S3::BucketPolicy
-    Properties:
-      Bucket: !Ref CentralizedLoggingBucket
-      PolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Sid: AllowCloudTrailWrite
-            Effect: Allow
-            Principal:
-              Service: cloudtrail.amazonaws.com
-            Action: s3:PutObject
-            Resource: !Sub "${CentralizedLoggingBucket.Arn}/*"
-            Condition:
-              StringEquals:
-                s3:x-amz-acl: bucket-owner-full-control
-          - Sid: AllowCloudTrailCheck
-            Effect: Allow
-            Principal:
-              Service: cloudtrail.amazonaws.com
-            Action: s3:GetBucketAcl
-            Resource: !GetAtt CentralizedLoggingBucket.Arn
-          - Sid: DenyUnencryptedTransport
-            Effect: Deny
-            Principal: "*"
-            Action: "s3:*"
-            Resource:
-              - !GetAtt CentralizedLoggingBucket.Arn
-              - !Sub "${CentralizedLoggingBucket.Arn}/*"
-            Condition:
-              Bool:
-                aws:SecureTransport: "false"
+# # ── REMOVE BELOW CODE v4.0 ──────────────────────────────────────────────
+        # organizationStructure:
+        #   security:
+        #     name: !Ref SecurityOUName
+        #   sandbox:
+        #     name: !Ref SandboxOUName
+        # cloudTrail:
+        #   # CT now manages the organization-wide CloudTrail trail directly.
+        #   # This replaces the need for a standalone AWS::CloudTrail::Trail.
+        #   enabled: !Ref OrganizationTrailEnabled
+        # regionDeny:
+        #   # CT-managed region deny guardrail. Automatically blocks API calls
+        #   # outside governed regions, replacing manual region-restriction SCPs.
+        #   enabled: !Ref RegionDenyEnabled
+        # identityCenter:
+        #   # IAM Identity Center (successor to AWS SSO) managed by CT.
+
+
+  # # #---------------------------------------------------------------------------
+  # # # 2. Centralized Logging Bucket (deployed to Log Archive account)
+  # # #    In a real deployment CT creates this automatically; this template
+  # # #    shows the concept for educational purposes.
+  # # #---------------------------------------------------------------------------
+  # CentralizedLoggingBucket:
+  #   Type: AWS::S3::Bucket
+  #   DeletionPolicy: Retain
+  #   UpdateReplacePolicy: Retain
+  #   Properties:
+  #     BucketName: !Sub "chukky-ct-centralized-logs-${AWS::AccountId}"
+  #     VersioningConfiguration:
+  #       Status: Enabled
+  #     BucketEncryption:
+  #       ServerSideEncryptionConfiguration:
+  #         - ServerSideEncryptionByDefault:
+  #             SSEAlgorithm: aws:kms
+  #             KMSMasterKeyID: !GetAtt LoggingKMSKey.Arn
+  #     PublicAccessBlockConfiguration:
+  #       BlockPublicAcls: true
+  #       BlockPublicPolicy: true
+  #       IgnorePublicAcls: true
+  #       RestrictPublicBuckets: true
+  #     LifecycleConfiguration:
+  #       Rules:
+  #         - Id: RetentionRule
+  #           Status: Enabled
+  #           ExpirationInDays: !Ref LoggingBucketRetentionDays
+  #           Transitions:
+  #             - StorageClass: GLACIER
+  #               TransitionInDays: 90
+  #     ObjectLockEnabled: true
+  #     Tags:
+  #       - Key: Project
+  #         Value: chukky-ct
+
+  # CentralizedLoggingBucketPolicy:
+  #   Type: AWS::S3::BucketPolicy
+  #   Properties:
+  #     Bucket: !Ref CentralizedLoggingBucket
+  #     PolicyDocument:
+  #       Version: "2012-10-17"
+  #       Statement:
+  #         - Sid: AllowCloudTrailWrite
+  #           Effect: Allow
+  #           Principal:
+  #             Service: cloudtrail.amazonaws.com
+  #           Action: s3:PutObject
+  #           Resource: !Sub "${CentralizedLoggingBucket.Arn}/*"
+  #           Condition:
+  #             StringEquals:
+  #               s3:x-amz-acl: bucket-owner-full-control
+  #         - Sid: AllowCloudTrailCheck
+  #           Effect: Allow
+  #           Principal:
+  #             Service: cloudtrail.amazonaws.com
+  #           Action: s3:GetBucketAcl
+  #           Resource: !GetAtt CentralizedLoggingBucket.Arn
+  #         - Sid: DenyUnencryptedTransport
+  #           Effect: Deny
+  #           Principal: "*"
+  #           Action: "s3:*"
+  #           Resource:
+  #             - !GetAtt CentralizedLoggingBucket.Arn
+  #             - !Sub "${CentralizedLoggingBucket.Arn}/*"
+  #           Condition:
+  #             Bool:
+  #               aws:SecureTransport: "false"
+
+
+# # --END REMOVE BELOW CODE v4.0 ──────────────────────────────────────────────
 
   #---------------------------------------------------------------------------
   # 3. KMS Key for centralized log encryption
@@ -309,44 +379,54 @@ Resources:
   #    baseline org trail is now CT-managed.
   #---------------------------------------------------------------------------
 
-  #---------------------------------------------------------------------------
-  # 5. AWS Config Recorder (management account)
-  #    Control Tower enables Config in every governed region automatically.
-  #---------------------------------------------------------------------------
-  ConfigRecorderRole:
-    Type: AWS::IAM::Role
-    Properties:
-      RoleName: chukky-ct-config-recorder-role
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Effect: Allow
-            Principal:
-              Service: config.amazonaws.com
-            Action: sts:AssumeRole
-      ManagedPolicyArns:
-        - arn:aws:iam::aws:policy/service-role/AWS_ConfigRole
-      Tags:
-        - Key: Project
-          Value: chukky-ct
+  # #--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  # # 5. AWS Config Recorder (management account)
+  # #    Control Tower enables Config in every governed region automatically.
+  # # Whether you can remove them depends on:
+  # # Is this the management account or an enrolled account? — CT manages Config in enrolled accounts automatically.
+  # # Custom delivery channel needs — CT sends Config snapshots to its own centralized logging bucket. 
+  # # If CentralizedLoggingBucket here is that same bucket, it's fully redundant. If you need Config data delivered somewhere else (a different bucket, a different prefix, a different frequency), you'd keep a custom delivery channel.
+  # # Deployment order — If this template runs before Control Tower enrollment completes, these resources bootstrap Config until CT takes over. 
+  # # After enrollment, CT may even conflict with or override them.
+  # # Recommendation
+  # # If the accounts are enrolled in Control Tower and you don't need a custom delivery destination, you can likely remove all three resources (ConfigRecorderRole, ConfigRecorder, ConfigDeliveryChannel) — Control Tower's baseline handles Config recording and delivery for you. 
+  # # Just verify that CT's Config setup delivers to the same CentralizedLoggingBucket with the config prefix you expect.
+  # #--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-  ConfigRecorder:
-    Type: AWS::Config::ConfigurationRecorder
-    Properties:
-      Name: chukky-ct-recorder
-      RoleARN: !GetAtt ConfigRecorderRole.Arn
-      RecordingGroup:
-        AllSupported: true
-        IncludeGlobalResourceTypes: true
+  # ConfigRecorderRole:
+  #   Type: AWS::IAM::Role
+  #   Properties:
+  #     RoleName: chukky-ct-config-recorder-role
+  #     AssumeRolePolicyDocument:
+  #       Version: "2012-10-17"
+  #       Statement:
+  #         - Effect: Allow
+  #           Principal:
+  #             Service: config.amazonaws.com
+  #           Action: sts:AssumeRole
+  #     ManagedPolicyArns:
+  #       - arn:aws:iam::aws:policy/service-role/AWS_ConfigRole
+  #     Tags:
+  #       - Key: Project
+  #         Value: chukky-ct
 
-  ConfigDeliveryChannel:
-    Type: AWS::Config::DeliveryChannel
-    Properties:
-      Name: chukky-ct-delivery-channel
-      S3BucketName: !Ref CentralizedLoggingBucket
-      S3KeyPrefix: config
-      ConfigSnapshotDeliveryProperties:
-        DeliveryFrequency: TwentyFour_Hours
+  # ConfigRecorder:
+  #   Type: AWS::Config::ConfigurationRecorder
+  #   Properties:
+  #     Name: chukky-ct-recorder
+  #     RoleARN: !GetAtt ConfigRecorderRole.Arn
+  #     RecordingGroup:
+  #       AllSupported: true
+  #       IncludeGlobalResourceTypes: true
+
+  # ConfigDeliveryChannel:
+  #   Type: AWS::Config::DeliveryChannel
+  #   Properties:
+  #     Name: chukky-ct-delivery-channel
+  #     S3BucketName: !Ref CentralizedLoggingBucket
+  #     S3KeyPrefix: config
+  #     ConfigSnapshotDeliveryProperties:
+  #       DeliveryFrequency: TwentyFour_Hours
 
 ###############################################################################
 # OUTPUTS
@@ -358,12 +438,6 @@ Outputs:
     Export:
       Name: chukky-ct-landing-zone-id
 
-  LoggingBucketArn:
-    Description: Centralized logging bucket ARN
-    Value: !GetAtt CentralizedLoggingBucket.Arn
-    Export:
-      Name: chukky-ct-logging-bucket-arn
-
   LoggingKMSKeyArn:
     Description: KMS key ARN for log encryption
     Value: !GetAtt LoggingKMSKey.Arn
@@ -374,14 +448,20 @@ Outputs:
     Description: Control Tower Landing Zone version
     Value: "4.0"
 
-  CTManagedTrailNote:
-    Description: Organization CloudTrail is now CT-managed (v4.0)
-    Value: "CloudTrail org trail is managed by Control Tower v4.0 — no separate ARN export. Query via aws controltower describe-landing-zone."
-
-  RegionDenyEnabled:
-    Description: Whether CT region-deny guardrail is active
-    Value: !Ref RegionDenyEnabled
-
   IdentityCenterEnabled:
     Description: Whether IAM Identity Center is CT-managed
     Value: !Ref IdentityCenterEnabled
+
+  # LoggingBucketArn:
+  #   Description: Centralized logging bucket ARN
+  #   Value: !GetAtt CentralizedLoggingBucket.Arn
+  #   Export:
+  #     Name: chukky-ct-logging-bucket-arn
+
+  # CTManagedTrailNote:
+  #   Description: Organization CloudTrail is now CT-managed (v4.0)
+  #   Value: "CloudTrail org trail is managed by Control Tower v4.0 — no separate ARN export. Query via aws controltower describe-landing-zone."
+
+  # RegionDenyEnabled:
+  #   Description: Whether CT region-deny guardrail is active
+  #   Value: !Ref RegionDenyEnabled

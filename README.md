@@ -11,7 +11,7 @@ Progressive CloudFormation templates implementing every concept from the
 
 ## 📂 Modules
 
-chukky-ct — Complete AWS Control Tower as CloudFormation
+chukky-ct — Complete AWS Control Tower as CloudFormation deployed in us-east-1
 14 files across 12 progressive modules, mirroring the full lab from setup to cleanup:
 
 Module	Folder	What It Implements

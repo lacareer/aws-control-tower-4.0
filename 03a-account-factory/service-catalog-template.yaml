@@ -1,0 +1,293 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Account Baseline — applied to every new account vended through
+  the Chukky-CT Account Factory. Sets up IAM roles, VPC, Config,
+  CloudTrail, GuardDuty, and security defaults.
+
+###############################################################################
+# PARAMETERS (passed by Service Catalog at provision time)
+###############################################################################
+Parameters:
+  SSOUserEmail:
+    Type: String
+    Description: Email for the account's SSO administrator
+
+  SSOUserFirstName:
+    Type: String
+    Default: "Platform"
+
+  SSOUserLastName:
+    Type: String
+    Default: "Admin"
+
+  ManagedOrganizationalUnit:
+    Type: String
+    Description: Target OU for this account
+
+  AccountEmail:
+    Type: String
+    Description: Root email for the new account
+
+  AccountName:
+    Type: String
+    Description: Friendly name for the account
+
+###############################################################################
+# RESOURCES
+###############################################################################
+Resources:
+
+  #---------------------------------------------------------------------------
+  # 1. IAM — Baseline roles for cross-account access
+  #---------------------------------------------------------------------------
+  OrganizationAccessRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: chukky-ct-org-access-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub "arn:aws:iam::${AWS::AccountId}:root"
+            Action: sts:AssumeRole
+            Condition:
+              Bool:
+                aws:MultiFactorAuthPresent: "true"
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/ReadOnlyAccess
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: ManagedBy
+          Value: account-baseline
+
+  SecurityAuditRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: chukky-ct-security-audit-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub "arn:aws:iam::${AWS::AccountId}:root"
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/SecurityAudit
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # 2. VPC — Default secure network
+  #---------------------------------------------------------------------------
+  BaselineVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${AccountName}-baseline-vpc"
+        - Key: Project
+          Value: chukky-ct
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref BaselineVPC
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${AccountName}-private-a"
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref BaselineVPC
+      CidrBlock: 10.0.2.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${AccountName}-private-b"
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref BaselineVPC
+      Tags:
+        - Key: Name
+          Value: !Sub "${AccountName}-private-rt"
+
+  PrivateSubnetARouteTableAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetA
+      RouteTableId: !Ref PrivateRouteTable
+
+  PrivateSubnetBRouteTableAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetB
+      RouteTableId: !Ref PrivateRouteTable
+
+  # Block all traffic in the default security group (CIS benchmark)
+  DefaultSecurityGroupRestriction:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: "Restricted default SG — no inbound/outbound"
+      VpcId: !Ref BaselineVPC
+      SecurityGroupIngress: []
+      SecurityGroupEgress: []
+      Tags:
+        - Key: Name
+          Value: restricted-default-sg
+
+  #---------------------------------------------------------------------------
+  # 3. VPC Flow Logs — network visibility
+  #---------------------------------------------------------------------------
+  FlowLogRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: chukky-ct-vpc-flowlog-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: vpc-flow-logs.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: FlowLogPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogGroups
+                  - logs:DescribeLogStreams
+                Resource: "*"
+
+  FlowLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/chukky-ct/${AccountName}/vpc-flow-logs"
+      RetentionInDays: 90
+
+  VPCFlowLog:
+    Type: AWS::EC2::FlowLog
+    Properties:
+      ResourceId: !Ref BaselineVPC
+      ResourceType: VPC
+      TrafficType: ALL
+      LogDestinationType: cloud-watch-logs
+      LogGroupName: !Ref FlowLogGroup
+      DeliverLogsPermissionArn: !GetAtt FlowLogRole.Arn
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # 4. GuardDuty — threat detection
+  #---------------------------------------------------------------------------
+  GuardDutyDetector:
+    Type: AWS::GuardDuty::Detector
+    Properties:
+      Enable: true
+      FindingPublishingFrequency: FIFTEEN_MINUTES
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+
+  #---------------------------------------------------------------------------
+  # 5. S3 — Block public access at account level
+  #---------------------------------------------------------------------------
+  AccountPublicAccessBlock:
+    Type: AWS::S3::AccountPublicAccessBlock
+    Properties:
+      BlockPublicAcls: true
+      BlockPublicPolicy: true
+      IgnorePublicAcls: true
+      RestrictPublicBuckets: true
+
+  #---------------------------------------------------------------------------
+  # 6. IAM — Password policy (CIS benchmark)
+  #---------------------------------------------------------------------------
+  IAMPasswordPolicy:
+    Type: AWS::IAM::AccountPasswordPolicy
+    Properties:
+      MinimumPasswordLength: 14
+      RequireSymbols: true
+      RequireNumbers: true
+      RequireUppercaseCharacters: true
+      RequireLowercaseCharacters: true
+      MaxPasswordAge: 90
+      PasswordReusePrevention: 24
+      AllowUsersToChangePassword: true
+
+  #---------------------------------------------------------------------------
+  # 7. CloudWatch Alarm — root account usage
+  #---------------------------------------------------------------------------
+  RootUsageMetricFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: aws-controltower/CloudTrailLogs
+      FilterPattern: >-
+        { $.userIdentity.type = "Root"
+          && $.userIdentity.invokedBy NOT EXISTS
+          && $.eventType != "AwsServiceEvent" }
+      MetricTransformations:
+        - MetricNamespace: ChukkyCTSecurityMetrics
+          MetricName: RootAccountUsage
+          MetricValue: "1"
+          DefaultValue: 0
+
+  RootUsageAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: chukky-ct-root-account-usage
+      AlarmDescription: Alert when the root account is used
+      Namespace: ChukkyCTSecurityMetrics
+      MetricName: RootAccountUsage
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  #---------------------------------------------------------------------------
+  # 8. EBS — Default encryption
+  #---------------------------------------------------------------------------
+  EBSEncryptionDefault:
+    Type: AWS::EC2::EncryptionByDefault
+    Properties:
+      Enabled: true
+
+###############################################################################
+# OUTPUTS
+###############################################################################
+Outputs:
+  VPCId:
+    Description: Baseline VPC ID
+    Value: !Ref BaselineVPC
+
+  PrivateSubnetIds:
+    Description: Private subnet IDs
+    Value: !Join [",", [!Ref PrivateSubnetA, !Ref PrivateSubnetB]]
+
+  SecurityAuditRoleArn:
+    Description: Security audit role ARN
+    Value: !GetAtt SecurityAuditRole.Arn
+
+  GuardDutyDetectorId:
+    Description: GuardDuty detector ID
+    Value: !Ref GuardDutyDetector

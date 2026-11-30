@@ -1,0 +1,139 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'EC2 instance with EBS volume encrypted using Customer Managed Key'
+
+Parameters:
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues: [t3.micro, t3.small, t3.medium]
+    Description: EC2 instance type
+
+  VolumeSize:
+    Type: Number
+    Default: 20
+    MinValue: 8
+    MaxValue: 100
+    Description: EBS volume size in GB
+
+  DestinationBackupAccountId:
+    Type: String
+    Description: AWS Account ID of the destination backup account for cross-account copies
+    AllowedPattern: '^\d{12}$'
+    ConstraintDescription: Must be a valid 12-digit AWS Account ID
+
+Resources:
+  # VPC
+  WorkshopVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags:
+        - Key: Name
+          Value: Workshop-VPC
+
+  # Private Subnet
+  PrivateSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref WorkshopVPC
+      CidrBlock: "10.0.1.0/24"
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: Workshop-Private-Subnet
+
+  # KMS Key for EBS encryption
+  EBSEncryptionKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: 'KMS key for EBS volume encryption'
+      KeyPolicy:
+        Statement:
+          - Sid: Enable IAM User Permissions
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action: 'kms:*'
+            Resource: '*'
+
+          - Sid: Allow AWS Backup to use the key
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-controltower-BackupRole'
+            Action:
+              - 'kms:DescribeKey'
+              - 'kms:Decrypt'
+              - 'kms:GenerateDataKey'
+              - 'kms:CreateGrant'
+            Resource: '*'
+
+          - Sid: Allow destination account for cross-account backup
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${DestinationBackupAccountId}:root'
+            Action:
+              - 'kms:Decrypt'
+              - 'kms:DescribeKey'
+              - 'kms:CreateGrant'
+            Resource: '*'
+            Condition:
+              StringEquals:
+                'kms:ViaService':
+                  - !Sub 'ec2.${AWS::Region}.amazonaws.com'
+
+  EBSEncryptionKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/workshop-ebs-key
+      TargetKeyId: !Ref EBSEncryptionKey
+
+  # Security Group
+  InstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for workshop EC2 instance (no inbound access)
+      VpcId: !Ref WorkshopVPC
+
+  # EC2 Instance
+  WorkshopInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Sub '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/amzn2-ami-hvm-x86_64-gp2}}'
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref PrivateSubnet
+      SecurityGroupIds:
+        - !Ref InstanceSecurityGroup
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: !Ref VolumeSize
+            VolumeType: gp3
+            Encrypted: true
+            KmsKeyId: !Ref EBSEncryptionKey
+            DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: Workshop-EC2-Encrypted
+        - Key: Purpose
+          Value: AWS-Workshop
+
+Outputs:
+  InstanceId:
+    Description: EC2 Instance ID
+    Value: !Ref WorkshopInstance
+    Export:
+      Name: !Sub '${AWS::StackName}-InstanceId'
+
+  KMSKeyId:
+    Description: KMS Key ID used for encryption
+    Value: !Ref EBSEncryptionKey
+    Export:
+      Name: !Sub '${AWS::StackName}-KMSKeyId'
+
+  KMSKeyAlias:
+    Description: KMS Key Alias
+    Value: !Ref EBSEncryptionKeyAlias
+    Export:
+      Name: !Sub '${AWS::StackName}-KMSKeyAlias'

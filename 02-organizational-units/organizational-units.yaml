@@ -10,16 +10,16 @@ Description: >
 Parameters:
   SecurityOUId:
     Type: String
-    Default: ""
+    Default: "Already created and managed by Control Tower"
     Description: >
       (Optional) If Control Tower already created the Security OU,
-      provide its ID here and the template will skip creating it.
+      provide its ID here and the template will skip creating it or enter any text like above.
   SandboxOUId:
     Type: String
-    Default: ""
+    Default: "Already created and managed by Control Tower"
     Description: >
       (Optional) If Control Tower already created the Sandbox OU,
-      provide its ID here and the template will skip creating it.
+      provide its ID here and the template will skip creating it or enter any text like above.
 
 ###############################################################################
 # CONDITIONS
@@ -35,7 +35,7 @@ Resources:
 
   #---------------------------------------------------------------------------
   # 1. Security OU — houses Audit & Log Archive accounts
-  #    Control Tower creates this by default; kept here for completeness.
+  # Control Tower creates this by default; kept here for completeness.
   #---------------------------------------------------------------------------
   SecurityOU:
     Type: AWS::Organizations::OrganizationalUnit
@@ -51,6 +51,7 @@ Resources:
 
   #---------------------------------------------------------------------------
   # 2. Sandbox OU — for developer experimentation with relaxed controls
+  # Control Tower creates this by default; kept here for completeness.
   #---------------------------------------------------------------------------
   SandboxOU:
     Type: AWS::Organizations::OrganizationalUnit
@@ -103,6 +104,19 @@ Resources:
           Value: chukky-ct
         - Key: Environment
           Value: staging
+  #---------------------------------------------------------------------------
+  # 3c. Lab OU (nested under Workloads)
+  #---------------------------------------------------------------------------
+  LabOU:
+    Type: AWS::Organizations::OrganizationalUnit
+    Properties:
+      Name: Lab
+      ParentId: !GetAtt WorkloadsOU.Id
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: Environment
+          Value: lab
 
   #---------------------------------------------------------------------------
   # 4. Infrastructure OU — Networking & Shared Services accounts
@@ -245,12 +259,19 @@ Resources:
     Properties:
       ServiceToken: !GetAtt OURegistrationFunction.Arn
       OrganizationalUnitId: !GetAtt SandboxOU.Id
+  RegisterLabOU:
+    Type: Custom::OURegistration
+    DependsOn: OURegistrationFunction
+    Properties:
+      ServiceToken: !GetAtt OURegistrationFunction.Arn
+      OrganizationalUnitId: !GetAtt LabOU.Id
 
 ###############################################################################
 # OUTPUTS
 ###############################################################################
 Outputs:
   SecurityOUIdOutput:
+    Condition: CreateSecurityOU
     Description: Security OU ID
     Value: !If
       - CreateSecurityOU
@@ -260,8 +281,15 @@ Outputs:
       Name: chukky-ct-security-ou-id
 
   SandboxOUId:
+    Condition: CreateSandboxOU
     Description: Sandbox OU ID
     Value: !GetAtt SandboxOU.Id
+    Export:
+      Name: chukky-ct-sandbox-ou-id
+
+  LabOUId:
+    Description: Lab OU ID
+    Value: !GetAtt LabOU.Id
     Export:
       Name: chukky-ct-sandbox-ou-id
 
