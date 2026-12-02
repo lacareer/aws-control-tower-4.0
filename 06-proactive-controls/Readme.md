@@ -1,0 +1,2 @@
+<!-- About Proactive Controls -->
+A proactive control is implemented through AWS CloudFormation hooks and AWS CloudFormation guard rules, and enforced through the deployment of a CloudFormation template. A guard rule is a policy-as-code rule that expresses the compliance requirements for an AWS resource. Hooks proactively inspect these resource configurations by comparing AWS resources against the guard rule, before the resources are provisioned. The diagram below describes the flow.

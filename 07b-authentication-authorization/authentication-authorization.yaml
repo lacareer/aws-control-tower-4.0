@@ -1,0 +1,475 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Chukky-CT Module 13 — Authentication & Authorization (IAM Identity Center).
+  Implements the AWS-side configuration for IAM Identity Center with an
+  external Identity Provider (Microsoft Entra ID / Azure AD).
+  Covers: ABAC attributes, permission sets, Identity Store groups, account
+  assignments, and an SCP to protect the SCIM-provisioned directory.
+  Workshop: https://catalog.workshops.aws/control-tower/en-US/authentication-authorization
+
+  ============================================================================
+  MANUAL PRE-REQUISITES (complete these BEFORE deploying this stack):
+  ============================================================================
+  1. CHANGE IDENTITY SOURCE — In the IAM Identity Center console, switch the
+     identity source from "Identity Center directory" to "External identity
+     provider". Download the IAM Identity Center SAML metadata file and upload
+     it into your Microsoft Entra ID enterprise application. Then download the
+     Microsoft Entra ID Federation Metadata XML and upload it back into IAM
+     Identity Center.
+
+  2. SCIM PROVISIONING — In IAM Identity Center → Settings → Automatic
+     provisioning, enable SCIM and copy the SCIM endpoint URL and access
+     token. Configure these in your Microsoft Entra ID enterprise application
+     under Provisioning → Admin Credentials.
+
+  3. DELEGATED ADMINISTRATION (optional) — To delegate IAM Identity Center
+     administration to a member account, run:
+       aws organizations register-delegated-administrator \
+         --account-id <DELEGATED_ADMIN_ACCOUNT_ID> \
+         --service-principal sso.amazonaws.com
+
+  4. MFA CONFIGURATION — In IAM Identity Center → Settings → Authentication,
+     configure MFA to "Context-aware" or "Every time they sign in" as required.
+     This cannot be automated via CloudFormation.
+  ============================================================================
+
+###############################################################################
+# PARAMETERS
+###############################################################################
+Parameters:
+  SSOInstanceArn:
+    Type: String
+    Description: >
+      ARN of the IAM Identity Center instance.
+      Find it in IAM Identity Center → Settings → Instance ARN.
+      Example: arn:aws:sso:::instance/ssoins-1234567890abcdef0
+    AllowedPattern: "^arn:aws:sso:::instance/(sso)?ins-[a-zA-Z0-9-.]{16}$"
+
+  IdentityStoreId:
+    Type: String
+    Description: >
+      Identity Store ID associated with your IAM Identity Center instance.
+      Find it in IAM Identity Center → Settings → Identity store ID.
+      Example: d-1234567890
+    AllowedPattern: "^d-[a-zA-Z0-9]{10}$"
+
+  SandboxAccountId:
+    Type: String
+    Description: AWS Account ID of the Sandbox account for group assignments
+    AllowedPattern: "^\\d{12}$"
+
+  AuditAccountId:
+    Type: String
+    Description: AWS Account ID of the Audit/Security account
+    AllowedPattern: "^\\d{12}$"
+
+  DelegatedAdminOUId:
+    Type: String
+    Default: ""
+    Description: >
+      (Optional) OU ID containing the delegated admin account.
+      Used to attach the SCP that denies IdentityStore mutations.
+      Leave empty to skip the SCP.
+
+Conditions:
+  HasDelegatedAdminOU: !Not [!Equals [!Ref DelegatedAdminOUId, ""]]
+
+###############################################################################
+# RESOURCES
+###############################################################################
+Resources:
+
+  #===========================================================================
+  # SECTION 1: ABAC — Attribute-Based Access Control
+  #
+  # Maps attributes from the Microsoft Entra ID SAML assertion into IAM
+  # Identity Center for use in permission set policies. These attributes
+  # are passed through as aws:PrincipalTag/<Key> session tags.
+  #
+  # In Microsoft Entra ID, configure these as SAML claim mappings in the
+  # enterprise application → Single sign-on → Attributes & Claims:
+  #   - https://aws.amazon.com/SAML/Attributes/AccessControl:CostCenter
+  #   - https://aws.amazon.com/SAML/Attributes/AccessControl:Department
+  #   - https://aws.amazon.com/SAML/Attributes/AccessControl:AccessLevel
+  #   - https://aws.amazon.com/SAML/Attributes/AccessControl:Project
+  #===========================================================================
+
+  #---------------------------------------------------------------------------
+  # 1. ABAC Attribute Configuration
+  #---------------------------------------------------------------------------
+  ABACConfiguration:
+    Type: AWS::SSO::InstanceAccessControlAttributeConfiguration
+    Properties:
+      InstanceArn: !Ref SSOInstanceArn
+      AccessControlAttributes:
+        - Key: CostCenter
+          Value:
+            Source:
+              - "${path:enterprise.costCenter}"
+        - Key: Department
+          Value:
+            Source:
+              - "${path:enterprise.department}"
+        - Key: AccessLevel
+          Value:
+            Source:
+              - "${path:enterprise.jobTitle}"
+        - Key: Project
+          Value:
+            Source:
+              - "${path:enterprise.extensionAttribute1}"
+
+  #===========================================================================
+  # SECTION 2: PERMISSION SETS
+  #
+  # Permission sets define the level of access that users and groups have
+  # when they federate into an AWS account. Each set becomes an IAM role
+  # in every account where it is assigned.
+  #===========================================================================
+
+  #---------------------------------------------------------------------------
+  # 2a. AdministratorAccess — Full admin, 4-hour session
+  #---------------------------------------------------------------------------
+  AdministratorAccessPermissionSet:
+    Type: AWS::SSO::PermissionSet
+    Properties:
+      InstanceArn: !Ref SSOInstanceArn
+      Name: AdministratorAccess
+      Description: >
+        Full administrator access to all AWS services and resources.
+        Use for break-glass or initial setup only.
+      SessionDuration: PT4H
+      ManagedPolicies:
+        - arn:aws:iam::aws:policy/AdministratorAccess
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: Module
+          Value: 13-authentication-authorization
+
+  #---------------------------------------------------------------------------
+  # 2b. ReadOnlyAccess — View-only, 8-hour session
+  #---------------------------------------------------------------------------
+  ReadOnlyAccessPermissionSet:
+    Type: AWS::SSO::PermissionSet
+    Properties:
+      InstanceArn: !Ref SSOInstanceArn
+      Name: ReadOnlyAccess
+      Description: >
+        Read-only access across all AWS services. Suitable for auditors,
+        security reviewers, and observers.
+      SessionDuration: PT8H
+      ManagedPolicies:
+        - arn:aws:iam::aws:policy/ReadOnlyAccess
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: Module
+          Value: 13-authentication-authorization
+
+  #---------------------------------------------------------------------------
+  # 2c. PowerUserAccess — Full access minus IAM/Orgs, 4-hour session
+  #---------------------------------------------------------------------------
+  PowerUserAccessPermissionSet:
+    Type: AWS::SSO::PermissionSet
+    Properties:
+      InstanceArn: !Ref SSOInstanceArn
+      Name: PowerUserAccess
+      Description: >
+        Full access to AWS services except IAM and Organizations.
+        For developers and operators who don't need to manage identities.
+      SessionDuration: PT4H
+      ManagedPolicies:
+        - arn:aws:iam::aws:policy/PowerUserAccess
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: Module
+          Value: 13-authentication-authorization
+
+  #---------------------------------------------------------------------------
+  # 2d. S3-Admin — Custom permission set demonstrating ABAC
+  #     Grants full S3 access only when the user's CostCenter tag matches
+  #     the resource's CostCenter tag. Also grants read-only base access.
+  #---------------------------------------------------------------------------
+  S3AdminPermissionSet:
+    Type: AWS::SSO::PermissionSet
+    Properties:
+      InstanceArn: !Ref SSOInstanceArn
+      Name: S3-Admin
+      Description: >
+        S3 administration scoped by CostCenter ABAC tag.
+        Users can only manage S3 buckets/objects whose CostCenter tag
+        matches their own CostCenter attribute from Microsoft Entra ID.
+      SessionDuration: PT2H
+      ManagedPolicies:
+        - arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess
+      InlinePolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: S3FullAccessMatchingCostCenter
+            Effect: Allow
+            Action:
+              - "s3:PutObject"
+              - "s3:DeleteObject"
+              - "s3:PutBucketPolicy"
+              - "s3:PutBucketTagging"
+              - "s3:PutEncryptionConfiguration"
+              - "s3:PutBucketVersioning"
+              - "s3:PutLifecycleConfiguration"
+              - "s3:PutBucketPublicAccessBlock"
+            Resource: "*"
+            Condition:
+              StringEquals:
+                "s3:ResourceTag/CostCenter": "${aws:PrincipalTag/CostCenter}"
+          - Sid: S3CreateBucketWithTag
+            Effect: Allow
+            Action:
+              - "s3:CreateBucket"
+              - "s3:PutBucketTagging"
+            Resource: "*"
+            Condition:
+              StringEquals:
+                "aws:RequestTag/CostCenter": "${aws:PrincipalTag/CostCenter}"
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: Module
+          Value: 13-authentication-authorization
+        - Key: ABACEnabled
+          Value: "true"
+
+  #===========================================================================
+  # SECTION 3: IDENTITY STORE GROUPS
+  #
+  # Groups are created in the IAM Identity Center identity store. When using
+  # SCIM with Microsoft Entra ID, these groups will be synced automatically.
+  # If SCIM group provisioning is not configured, create them here and manage
+  # membership manually or via the IdentityStore API.
+  #
+  # NOTE: If you are using SCIM and your IdP provisions groups, you may want
+  # to comment out this section to avoid conflicts. Instead, reference the
+  # SCIM-provisioned group IDs directly in the assignments below.
+  #===========================================================================
+
+  #---------------------------------------------------------------------------
+  # 3a. AWS-Admins Group
+  #---------------------------------------------------------------------------
+  AdminsGroup:
+    Type: AWS::IdentityStore::Group
+    Properties:
+      IdentityStoreId: !Ref IdentityStoreId
+      DisplayName: AWS-Admins
+      Description: >
+        Full administrator access across all accounts.
+        Members: break-glass users and cloud platform team leads.
+
+  #---------------------------------------------------------------------------
+  # 3b. AWS-ReadOnly Group
+  #---------------------------------------------------------------------------
+  ReadOnlyGroup:
+    Type: AWS::IdentityStore::Group
+    Properties:
+      IdentityStoreId: !Ref IdentityStoreId
+      DisplayName: AWS-ReadOnly
+      Description: >
+        Read-only access for auditors, security reviewers, and finance.
+
+  #---------------------------------------------------------------------------
+  # 3c. AWS-PowerUsers Group
+  #---------------------------------------------------------------------------
+  PowerUsersGroup:
+    Type: AWS::IdentityStore::Group
+    Properties:
+      IdentityStoreId: !Ref IdentityStoreId
+      DisplayName: AWS-PowerUsers
+      Description: >
+        Developer and operator access (full services, no IAM management).
+
+  #---------------------------------------------------------------------------
+  # 3d. AWS-SecurityAuditors Group
+  #---------------------------------------------------------------------------
+  SecurityAuditorsGroup:
+    Type: AWS::IdentityStore::Group
+    Properties:
+      IdentityStoreId: !Ref IdentityStoreId
+      DisplayName: AWS-SecurityAuditors
+      Description: >
+        Security team read-only access, assigned to Audit account.
+
+  #===========================================================================
+  # SECTION 4: ACCOUNT ASSIGNMENTS
+  #
+  # Assigns groups to AWS accounts with specific permission sets.
+  # Each assignment creates the corresponding IAM role in the target account.
+  #===========================================================================
+
+  #---------------------------------------------------------------------------
+  # 4a. Admins → Sandbox Account with AdministratorAccess
+  #---------------------------------------------------------------------------
+  AdminsSandboxAssignment:
+    Type: AWS::SSO::Assignment
+    Properties:
+      InstanceArn: !Ref SSOInstanceArn
+      PermissionSetArn: !GetAtt AdministratorAccessPermissionSet.PermissionSetArn
+      TargetId: !Ref SandboxAccountId
+      TargetType: AWS_ACCOUNT
+      PrincipalType: GROUP
+      PrincipalId: !GetAtt AdminsGroup.GroupId
+
+  #---------------------------------------------------------------------------
+  # 4b. ReadOnly → Sandbox Account with ReadOnlyAccess
+  #---------------------------------------------------------------------------
+  ReadOnlySandboxAssignment:
+    Type: AWS::SSO::Assignment
+    Properties:
+      InstanceArn: !Ref SSOInstanceArn
+      PermissionSetArn: !GetAtt ReadOnlyAccessPermissionSet.PermissionSetArn
+      TargetId: !Ref SandboxAccountId
+      TargetType: AWS_ACCOUNT
+      PrincipalType: GROUP
+      PrincipalId: !GetAtt ReadOnlyGroup.GroupId
+
+  #---------------------------------------------------------------------------
+  # 4c. PowerUsers → Sandbox Account with PowerUserAccess
+  #---------------------------------------------------------------------------
+  PowerUsersSandboxAssignment:
+    Type: AWS::SSO::Assignment
+    Properties:
+      InstanceArn: !Ref SSOInstanceArn
+      PermissionSetArn: !GetAtt PowerUserAccessPermissionSet.PermissionSetArn
+      TargetId: !Ref SandboxAccountId
+      TargetType: AWS_ACCOUNT
+      PrincipalType: GROUP
+      PrincipalId: !GetAtt PowerUsersGroup.GroupId
+
+  #---------------------------------------------------------------------------
+  # 4d. SecurityAuditors → Audit Account with ReadOnlyAccess
+  #---------------------------------------------------------------------------
+  SecurityAuditorsAuditAssignment:
+    Type: AWS::SSO::Assignment
+    Properties:
+      InstanceArn: !Ref SSOInstanceArn
+      PermissionSetArn: !GetAtt ReadOnlyAccessPermissionSet.PermissionSetArn
+      TargetId: !Ref AuditAccountId
+      TargetType: AWS_ACCOUNT
+      PrincipalType: GROUP
+      PrincipalId: !GetAtt SecurityAuditorsGroup.GroupId
+
+  #---------------------------------------------------------------------------
+  # 4e. PowerUsers → Sandbox Account with S3-Admin (ABAC demo)
+  #---------------------------------------------------------------------------
+  PowerUsersS3AdminAssignment:
+    Type: AWS::SSO::Assignment
+    Properties:
+      InstanceArn: !Ref SSOInstanceArn
+      PermissionSetArn: !GetAtt S3AdminPermissionSet.PermissionSetArn
+      TargetId: !Ref SandboxAccountId
+      TargetType: AWS_ACCOUNT
+      PrincipalType: GROUP
+      PrincipalId: !GetAtt PowerUsersGroup.GroupId
+
+  #===========================================================================
+  # SECTION 5: SCP — DENY IDENTITY STORE MUTATIONS
+  #
+  # When using SCIM, the external IdP should be the single source of truth
+  # for users and groups. This SCP prevents direct API mutations to the
+  # Identity Store, which could cause drift between the IdP and AWS.
+  #
+  # Applied to the delegated admin OU. SCPs do not apply to the management
+  # account itself.
+  #===========================================================================
+
+  #---------------------------------------------------------------------------
+  # 5. Deny IdentityStore Create/Update/Delete (optional)
+  #---------------------------------------------------------------------------
+  DenyIdentityStoreMutationsSCP:
+    Type: AWS::Organizations::Policy
+    Condition: HasDelegatedAdminOU
+    Properties:
+      Name: chukky-ct-deny-identitystore-mutations
+      Description: >
+        Deny all mutating IdentityStore API calls to protect the
+        SCIM-provisioned directory. The external IdP (Microsoft Entra ID)
+        should be the only source of user/group changes.
+      Type: SERVICE_CONTROL_POLICY
+      Content:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyIdentityStoreMutations
+            Effect: Deny
+            Action:
+              - "identitystore:Create*"
+              - "identitystore:Update*"
+              - "identitystore:Delete*"
+            Resource: "*"
+      TargetIds:
+        - !Ref DelegatedAdminOUId
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: ControlType
+          Value: preventive
+        - Key: Module
+          Value: 13-authentication-authorization
+
+###############################################################################
+# OUTPUTS
+###############################################################################
+Outputs:
+
+  # Permission Set ARNs
+  AdministratorAccessPermissionSetArn:
+    Description: Permission Set ARN — AdministratorAccess
+    Value: !GetAtt AdministratorAccessPermissionSet.PermissionSetArn
+    Export:
+      Name: chukky-ct-ps-administrator-access-arn
+
+  ReadOnlyAccessPermissionSetArn:
+    Description: Permission Set ARN — ReadOnlyAccess
+    Value: !GetAtt ReadOnlyAccessPermissionSet.PermissionSetArn
+    Export:
+      Name: chukky-ct-ps-readonly-access-arn
+
+  PowerUserAccessPermissionSetArn:
+    Description: Permission Set ARN — PowerUserAccess
+    Value: !GetAtt PowerUserAccessPermissionSet.PermissionSetArn
+    Export:
+      Name: chukky-ct-ps-poweruser-access-arn
+
+  S3AdminPermissionSetArn:
+    Description: Permission Set ARN — S3-Admin (ABAC-enabled)
+    Value: !GetAtt S3AdminPermissionSet.PermissionSetArn
+    Export:
+      Name: chukky-ct-ps-s3-admin-arn
+
+  # Group IDs
+  AdminsGroupId:
+    Description: Identity Store Group ID — AWS-Admins
+    Value: !GetAtt AdminsGroup.GroupId
+    Export:
+      Name: chukky-ct-group-admins-id
+
+  ReadOnlyGroupId:
+    Description: Identity Store Group ID — AWS-ReadOnly
+    Value: !GetAtt ReadOnlyGroup.GroupId
+    Export:
+      Name: chukky-ct-group-readonly-id
+
+  PowerUsersGroupId:
+    Description: Identity Store Group ID — AWS-PowerUsers
+    Value: !GetAtt PowerUsersGroup.GroupId
+    Export:
+      Name: chukky-ct-group-powerusers-id
+
+  SecurityAuditorsGroupId:
+    Description: Identity Store Group ID — AWS-SecurityAuditors
+    Value: !GetAtt SecurityAuditorsGroup.GroupId
+    Export:
+      Name: chukky-ct-group-securityauditors-id
+
+  # SCP
+  DenyIdentityStoreMutationsSCPId:
+    Condition: HasDelegatedAdminOU
+    Description: SCP ID — Deny IdentityStore Mutations
+    Value: !Ref DenyIdentityStoreMutationsSCP

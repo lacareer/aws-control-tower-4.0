@@ -1,0 +1,435 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Chukky-CT Module 7c — Custom Controls (EC2 Declarative Policies).
+  Uses AWS Organizations Declarative Policies to enforce baseline EC2, VPC,
+  and EBS configurations at the service level — not at the API level like SCPs.
+  Declarative policies are durable: once attached, they remain enforced even
+  when the service adds new features or APIs.
+  Workshop: https://catalog.workshops.aws/control-tower/en-US/controls-custom
+
+  ============================================================================
+  PREREQUISITE — ENABLE DECLARATIVE POLICY TYPE
+  ============================================================================
+  Before deploying this stack, enable the EC2 declarative policy type in your
+  AWS Organization. Run from the management account Cloudshell:
+
+    ROOT_ID=$(aws organizations list-roots --query 'Roots[0].Id' --output text)
+
+    aws organizations enable-policy-type \
+      --root-id $ROOT_ID \
+      --policy-type DECLARATIVE_POLICY_EC2
+
+  You can verify it is enabled with:
+    aws organizations list-roots \
+      --query 'Roots[0].PolicyTypes[?Type==`DECLARATIVE_POLICY_EC2`]'
+  ============================================================================
+
+###############################################################################
+# PARAMETERS
+###############################################################################
+Parameters:
+  TargetOUIds:
+    Type: CommaDelimitedList
+    Description: >
+      OU IDs to attach the declarative policies to (comma-separated).
+      Example: ou-xxxx-yyyyyyyy
+
+  AllowedAMIProviders:
+    Type: CommaDelimitedList
+    Default: "amazon"
+    Description: >
+      AMI owner aliases or account IDs that are permitted.
+      Valid aliases: amazon, aws_marketplace, aws_backup_vault.
+      You can also specify 12-digit AWS account IDs for self-owned AMIs.
+      Example: amazon,123456789012
+
+  GoldenAMIAccountId:
+    Type: String
+    Default: ""
+    Description: >
+      (Optional) Account ID that hosts your golden/hardened AMIs.
+      If provided, a second image criteria is created allowing AMIs from
+      this account with names matching 'golden-ami-*'.
+
+  GoldenAMIMaxAgeDays:
+    Type: Number
+    Default: 90
+    Description: >
+      Maximum age in days for golden AMIs. AMIs older than this are
+      disallowed even from the golden AMI account.
+    MinValue: 1
+    MaxValue: 365
+
+  AllowedImagesState:
+    Type: String
+    Default: audit_mode
+    AllowedValues:
+      - enabled
+      - audit_mode
+      - disabled
+    Description: >
+      Enforcement mode for the Allowed Images policy.
+      audit_mode = identify non-compliant images without blocking.
+      enabled    = enforce and block non-compliant images.
+      disabled   = turn off the control.
+      RECOMMENDED: Start with audit_mode, review the account status report,
+      then switch to enabled once satisfied.
+
+  IMDSv2HttpTokens:
+    Type: String
+    Default: required
+    AllowedValues:
+      - required
+      - optional
+      - no_preference
+    Description: >
+      Instance Metadata Service version default.
+      required = IMDSv2 only (blocks IMDSv1).
+      optional = both IMDSv1 and IMDSv2 allowed.
+
+  VPCBlockPublicAccessMode:
+    Type: String
+    Default: block_ingress
+    AllowedValues:
+      - "off"
+      - block_ingress
+      - block_bidirectional
+    Description: >
+      VPC Block Public Access mode.
+      off               = no restrictions.
+      block_ingress     = block inbound internet via IGW (NAT/egress OK).
+      block_bidirectional = block all IGW and egress-only IGW traffic.
+
+  VPCBPAExclusionsAllowed:
+    Type: String
+    Default: enabled
+    AllowedValues:
+      - enabled
+      - disabled
+    Description: >
+      Whether individual VPCs/subnets can be excluded from VPC BPA.
+      enabled  = accounts can create exclusions for specific VPCs.
+      disabled = no exclusions allowed, strict enforcement.
+
+  CustomErrorMessage:
+    Type: String
+    Default: >-
+      This action is blocked by an organizational EC2 declarative policy.
+      Contact the Cloud Platform team in #cloud-support for assistance.
+    MaxLength: 256
+    Description: Custom error message shown when a declarative policy blocks an action
+
+Conditions:
+  HasGoldenAMIAccount: !Not [!Equals [!Ref GoldenAMIAccountId, ""]]
+
+###############################################################################
+# RESOURCES
+###############################################################################
+Resources:
+
+  #===========================================================================
+  # SECTION 1: ALLOWED IMAGES SETTINGS (Allowed AMIs)
+  #
+  # Controls which AMIs can be used to launch EC2 instances.
+  # Once enforced, accounts cannot launch instances from AMIs that do not
+  # match the image criteria. This is enforced at the EC2 service level,
+  # not at the IAM/STS layer — so it cannot be bypassed with IAM policies.
+  #
+  # Workshop: controls-custom/allowed-amis
+  #===========================================================================
+
+  #---------------------------------------------------------------------------
+  # 1. Allowed Images — Approved AMI providers only
+  #    Restricts EC2 instance launches to AMIs from approved sources.
+  #    Criteria 1: AMIs from allowed providers (amazon, self, etc.)
+  #    Criteria 2: Golden AMIs from a specific account with name pattern
+  #                and maximum age (optional, if GoldenAMIAccountId provided)
+  #---------------------------------------------------------------------------
+  AllowedImagesPolicy:
+    Type: AWS::Organizations::Policy
+    Properties:
+      Name: chukky-ct-ec2-allowed-images
+      Description: >
+        EC2 Declarative Policy: Restrict AMIs to approved providers.
+        Only AMIs owned by allowed sources can be used to launch instances.
+      Type: DECLARATIVE_POLICY_EC2
+      Content: !If
+        - HasGoldenAMIAccount
+        # Content WITH golden AMI account criteria
+        - ec2_attributes:
+            exception_message:
+              "@@assign": !Ref CustomErrorMessage
+            allowed_images_settings:
+              state:
+                "@@assign": !Ref AllowedImagesState
+              image_criteria:
+                criteria_1:
+                  allowed_image_providers:
+                    "@@assign": !Ref AllowedAMIProviders
+                criteria_2:
+                  allowed_image_providers:
+                    "@@assign":
+                      - !Ref GoldenAMIAccountId
+                  image_names:
+                    "@@assign":
+                      - "golden-ami-*"
+                  creation_date_condition:
+                    maximum_days_since_created:
+                      "@@assign": !Ref GoldenAMIMaxAgeDays
+        # Content WITHOUT golden AMI account criteria
+        - ec2_attributes:
+            exception_message:
+              "@@assign": !Ref CustomErrorMessage
+            allowed_images_settings:
+              state:
+                "@@assign": !Ref AllowedImagesState
+              image_criteria:
+                criteria_1:
+                  allowed_image_providers:
+                    "@@assign": !Ref AllowedAMIProviders
+      TargetIds: !Ref TargetOUIds
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: ControlType
+          Value: declarative-policy
+        - Key: Module
+          Value: 7c-controls-custom
+
+  #===========================================================================
+  # SECTION 2: INSTANCE METADATA DEFAULTS (IMDSv2)
+  #
+  # Enforces IMDSv2 as the default for all new EC2 instance launches.
+  # Prevents SSRF-based credential theft via the instance metadata service.
+  # Unlike SCPs that deny RunInstances, this sets the default at the
+  # service level — instances always launch with the enforced IMDS config.
+  #===========================================================================
+
+  #---------------------------------------------------------------------------
+  # 2. Instance Metadata Defaults — Require IMDSv2
+  #---------------------------------------------------------------------------
+  InstanceMetadataDefaultsPolicy:
+    Type: AWS::Organizations::Policy
+    Properties:
+      Name: chukky-ct-ec2-instance-metadata-defaults
+      Description: >
+        EC2 Declarative Policy: Set IMDS defaults for all new instances.
+        Requires IMDSv2 (HttpTokens=required) to prevent SSRF attacks.
+      Type: DECLARATIVE_POLICY_EC2
+      Content:
+        ec2_attributes:
+          exception_message:
+            "@@assign": !Ref CustomErrorMessage
+          instance_metadata_defaults:
+            http_tokens:
+              "@@assign": !Ref IMDSv2HttpTokens
+            http_put_response_hop_limit:
+              "@@assign": "2"
+            http_endpoint:
+              "@@assign": enabled
+            instance_metadata_tags:
+              "@@assign": enabled
+      TargetIds: !Ref TargetOUIds
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: ControlType
+          Value: declarative-policy
+        - Key: Module
+          Value: 7c-controls-custom
+
+  #===========================================================================
+  # SECTION 3: IMAGE BLOCK PUBLIC ACCESS
+  #
+  # Prevents AMIs from being shared publicly. Even if a user calls
+  # ModifyImageAttribute to make an AMI public, the service blocks it.
+  #===========================================================================
+
+  #---------------------------------------------------------------------------
+  # 3. Image Block Public Access — Block new public AMI sharing
+  #---------------------------------------------------------------------------
+  ImageBlockPublicAccessPolicy:
+    Type: AWS::Organizations::Policy
+    Properties:
+      Name: chukky-ct-ec2-image-block-public-access
+      Description: >
+        EC2 Declarative Policy: Prevent AMIs from being shared publicly.
+        AMIs already shared publicly remain accessible.
+      Type: DECLARATIVE_POLICY_EC2
+      Content:
+        ec2_attributes:
+          exception_message:
+            "@@assign": !Ref CustomErrorMessage
+          image_block_public_access:
+            state:
+              "@@assign": block_new_sharing
+      TargetIds: !Ref TargetOUIds
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: ControlType
+          Value: declarative-policy
+        - Key: Module
+          Value: 7c-controls-custom
+
+  #===========================================================================
+  # SECTION 4: VPC BLOCK PUBLIC ACCESS
+  #
+  # Controls whether VPC resources can reach the internet via IGWs.
+  # Enforced at the VPC level — cannot be overridden by route tables,
+  # NACLs, or security groups.
+  #===========================================================================
+
+  #---------------------------------------------------------------------------
+  # 4. VPC Block Public Access — Block inbound internet traffic
+  #---------------------------------------------------------------------------
+  VPCBlockPublicAccessPolicy:
+    Type: AWS::Organizations::Policy
+    Properties:
+      Name: chukky-ct-ec2-vpc-block-public-access
+      Description: >
+        EC2 Declarative Policy: Block internet access via IGWs.
+        NAT gateways and egress-only IGWs still allow outbound.
+      Type: DECLARATIVE_POLICY_EC2
+      Content:
+        ec2_attributes:
+          exception_message:
+            "@@assign": !Ref CustomErrorMessage
+          vpc_block_public_access:
+            internet_gateway_block:
+              mode:
+                "@@assign": !Ref VPCBlockPublicAccessMode
+              exclusions_allowed:
+                "@@assign": !Ref VPCBPAExclusionsAllowed
+      TargetIds: !Ref TargetOUIds
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: ControlType
+          Value: declarative-policy
+        - Key: Module
+          Value: 7c-controls-custom
+
+  #===========================================================================
+  # SECTION 5: SNAPSHOT BLOCK PUBLIC ACCESS
+  #
+  # Prevents EBS snapshots from being shared publicly.
+  #===========================================================================
+
+  #---------------------------------------------------------------------------
+  # 5. Snapshot Block Public Access — Block all public snapshot sharing
+  #---------------------------------------------------------------------------
+  SnapshotBlockPublicAccessPolicy:
+    Type: AWS::Organizations::Policy
+    Properties:
+      Name: chukky-ct-ec2-snapshot-block-public-access
+      Description: >
+        EC2 Declarative Policy: Prevent EBS snapshots from being shared
+        publicly. Blocks both new and existing public shares.
+      Type: DECLARATIVE_POLICY_EC2
+      Content:
+        ec2_attributes:
+          exception_message:
+            "@@assign": !Ref CustomErrorMessage
+          snapshot_block_public_access:
+            state:
+              "@@assign": block_all_sharing
+      TargetIds: !Ref TargetOUIds
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: ControlType
+          Value: declarative-policy
+        - Key: Module
+          Value: 7c-controls-custom
+
+  #===========================================================================
+  # SECTION 6: SERIAL CONSOLE ACCESS
+  #
+  # Controls EC2 serial console access. Disable in production to reduce
+  # the attack surface.
+  #===========================================================================
+
+  #---------------------------------------------------------------------------
+  # 6. Serial Console Access — Disabled
+  #---------------------------------------------------------------------------
+  SerialConsoleAccessPolicy:
+    Type: AWS::Organizations::Policy
+    Properties:
+      Name: chukky-ct-ec2-serial-console-disabled
+      Description: >
+        EC2 Declarative Policy: Disable EC2 serial console access.
+        Reduces the attack surface by preventing console-level access.
+      Type: DECLARATIVE_POLICY_EC2
+      Content:
+        ec2_attributes:
+          exception_message:
+            "@@assign": !Ref CustomErrorMessage
+          serial_console_access:
+            status:
+              "@@assign": disabled
+      TargetIds: !Ref TargetOUIds
+      Tags:
+        - Key: Project
+          Value: chukky-ct
+        - Key: ControlType
+          Value: declarative-policy
+        - Key: Module
+          Value: 7c-controls-custom
+
+###############################################################################
+# OUTPUTS
+###############################################################################
+Outputs:
+  AllowedImagesPolicyId:
+    Description: Declarative Policy ID — Allowed Images Settings
+    Value: !Ref AllowedImagesPolicy
+    Export:
+      Name: chukky-ct-dp-allowed-images-id
+
+  AllowedImagesPolicyArn:
+    Description: Declarative Policy ARN — Allowed Images Settings
+    Value: !GetAtt AllowedImagesPolicy.Arn
+    Export:
+      Name: chukky-ct-dp-allowed-images-arn
+
+  InstanceMetadataDefaultsPolicyId:
+    Description: Declarative Policy ID — Instance Metadata Defaults (IMDSv2)
+    Value: !Ref InstanceMetadataDefaultsPolicy
+    Export:
+      Name: chukky-ct-dp-imds-defaults-id
+
+  ImageBlockPublicAccessPolicyId:
+    Description: Declarative Policy ID — Image Block Public Access
+    Value: !Ref ImageBlockPublicAccessPolicy
+    Export:
+      Name: chukky-ct-dp-image-bpa-id
+
+  VPCBlockPublicAccessPolicyId:
+    Description: Declarative Policy ID — VPC Block Public Access
+    Value: !Ref VPCBlockPublicAccessPolicy
+    Export:
+      Name: chukky-ct-dp-vpc-bpa-id
+
+  SnapshotBlockPublicAccessPolicyId:
+    Description: Declarative Policy ID — Snapshot Block Public Access
+    Value: !Ref SnapshotBlockPublicAccessPolicy
+    Export:
+      Name: chukky-ct-dp-snapshot-bpa-id
+
+  SerialConsoleAccessPolicyId:
+    Description: Declarative Policy ID — Serial Console Access
+    Value: !Ref SerialConsoleAccessPolicy
+    Export:
+      Name: chukky-ct-dp-serial-console-id
+
+  DeclarativePolicySummary:
+    Description: Custom controls deployed via EC2 Declarative Policies
+    Value: !Sub >
+      6 EC2 Declarative Policies:
+      Allowed Images (${AllowedImagesState}),
+      IMDSv2 (${IMDSv2HttpTokens}),
+      Image Block Public Access (block_new_sharing),
+      VPC Block Public Access (${VPCBlockPublicAccessMode}),
+      Snapshot Block Public Access (block_all_sharing),
+      Serial Console (disabled)

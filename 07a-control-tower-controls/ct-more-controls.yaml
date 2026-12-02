@@ -33,7 +33,7 @@ Parameters:
 
 ###############################################################################
 # RESOURCES — Strongly Recommended (Elective) Controls
-# Control identifiers: https://docs.aws.amazon.com/controltower/latest/controlreference/
+# Control identifiers: https://docs.aws.amazon.com/controltower/latest/APIReference/Welcome.html
 ###############################################################################
 Resources:
 
@@ -125,14 +125,15 @@ Resources:
       ControlIdentifier: !Sub "arn:aws:controltower:${HomeRegion}::control/AWS-GR_S3_BUCKET_PUBLIC_WRITE_PROHIBITED"
       TargetIdentifier: !Ref WorkloadsOUArn
 
-  #---------------------------------------------------------------------------
-  # 9. Detect whether encryption is enabled for EBS volumes attached to EC2
-  #---------------------------------------------------------------------------
-  DetectEBSEncryption:
-    Type: AWS::ControlTower::EnabledControl
-    Properties:
-      ControlIdentifier: !Sub "arn:aws:controltower:${HomeRegion}::control/AWS-GR_ENCRYPTED_VOLUMES"
-      TargetIdentifier: !Ref ProductionOUArn
+  # #---------------------------------------------------------------------------
+  # # 9. Detect whether encryption is enabled for EBS volumes attached to EC2
+  # # This control is already in controls.yaml
+  # #---------------------------------------------------------------------------
+  # DetectEBSEncryption:
+  #   Type: AWS::ControlTower::EnabledControl
+  #   Properties:
+  #     ControlIdentifier: !Sub "arn:aws:controltower:${HomeRegion}::control/AWS-GR_ENCRYPTED_VOLUMES"
+  #     TargetIdentifier: !Ref ProductionOUArn
 
   #---------------------------------------------------------------------------
   # 10. Detect whether RDS database instances are publicly accessible

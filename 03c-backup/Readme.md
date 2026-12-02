@@ -3,7 +3,7 @@ ou can enable backups for resources in your accounts that are enrolled in AWS Co
 
 The enablement process has two main parts: first, enable backups for your landing zone (including creating the required accounts); then, enable backups for each registered OU that requires backups.
 
-Folow the pdf doc to enable backup and backup policy and then deploy backup.yaml to test
+Folow the pdf doc to enable backup and backup policy and then deploy backup.yaml if you will like to test
 
 The backup.yaml stack creates:
 - A Customer Managed KMS key for EBS encryption

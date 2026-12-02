@@ -1,0 +1,43 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  We will enable the following controls in sandbox OU using AWS CloudFormation. 
+  You can enable controls with AWS CloudFormation, either through the AWS CloudFormation console, or through the AWS CLI.
+  AWS-GR_ENCRYPTED_VOLUMES  This detective control detects whether encryption is enabled for Amazon EBS volumes attached to Amazon EC2 instances
+  AWS-GR_DETECT_CLOUDTRAIL_ENABLED_ON_MEMBER_ACCOUNTS  This detective control detects whether an account has AWS CloudTrail or CloudTrail Lake enabled
+  AWS-GR_RESTRICT_ROOT_USER_ACCESS_KEYS  This preventive control disallows creation of access keys for the root user
+  AWS-GR_RESTRICT_ROOT_USER  This preventive control disallows creation of access keys for the root user
+
+Parameters:
+    ouId:
+        Description: The OU id from the AWS Control Tower consoe on which the controlset is to be enabled
+        Type : String
+        AllowedPattern: '^ou-[0-9a-z]{4,32}-[a-z0-9]{8,32}$'
+        ConstraintDescription: Must be a valid ou id.
+    orgId:
+        Description: org_id retrieve from the AWS Organizations console in your account.
+        Type: String
+        AllowedPattern: '^o-[a-z0-9]{10,32}$'
+        ConstraintDescription: Must be a valid org id.
+
+
+Resources:      
+    Control1:
+        Type: AWS::ControlTower::EnabledControl
+        Properties:
+            ControlIdentifier: !Sub "arn:aws:controltower:${AWS::Region}::control/AWS-GR_ENCRYPTED_VOLUMES"
+            TargetIdentifier: !Sub "arn:aws:organizations::${AWS::AccountId}:ou/${orgId}/${ouId}"
+    Control2:
+        Type: AWS::ControlTower::EnabledControl
+        Properties:
+            ControlIdentifier: !Sub "arn:aws:controltower:${AWS::Region}::control/AWS-GR_DETECT_CLOUDTRAIL_ENABLED_ON_MEMBER_ACCOUNTS"
+            TargetIdentifier: !Sub "arn:aws:organizations::${AWS::AccountId}:ou/${orgId}/${ouId}"
+    Control3:
+        Type: AWS::ControlTower::EnabledControl
+        Properties:
+            ControlIdentifier: !Sub "arn:aws:controltower:${AWS::Region}::control/AWS-GR_RESTRICT_ROOT_USER_ACCESS_KEYS"
+            TargetIdentifier: !Sub "arn:aws:organizations::${AWS::AccountId}:ou/${orgId}/${ouId}"
+    Control4:
+        Type: AWS::ControlTower::EnabledControl
+        Properties:
+            ControlIdentifier: !Sub "arn:aws:controltower:${AWS::Region}::control/AWS-GR_RESTRICT_ROOT_USER"
+            TargetIdentifier: !Sub "arn:aws:organizations::${AWS::AccountId}:ou/${orgId}/${ouId}"

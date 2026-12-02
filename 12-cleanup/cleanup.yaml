@@ -25,6 +25,20 @@ Parameters:
       Set to false to actually delete resources. When true, only
       lists what would be deleted.
 
+  SSOInstanceArn:
+    Type: String
+    Default: ""
+    Description: >
+      (Optional) ARN of the IAM Identity Center instance for Module 07b
+      cleanup. Leave empty to skip Identity Center resource cleanup.
+
+  IdentityStoreId:
+    Type: String
+    Default: ""
+    Description: >
+      (Optional) Identity Store ID for Module 07b cleanup.
+      Leave empty to skip Identity Store group cleanup.
+
 ###############################################################################
 # CONDITIONS
 ###############################################################################
@@ -136,6 +150,23 @@ Resources:
                   - iam:ListAttachedRolePolicies
                   - iam:ListRolePolicies
                 Resource: "arn:aws:iam::*:role/chukky-ct-*"
+              # Module 7b — IAM Identity Center / SSO resources
+              - Effect: Allow
+                Action:
+                  - sso:DeletePermissionSet
+                  - sso:ListPermissionSets
+                  - sso:DeleteAccountAssignment
+                  - sso:ListAccountAssignments
+                  - sso:DescribePermissionSet
+                  - sso:DeleteInstanceAccessControlAttributeConfiguration
+                  - sso:DescribeInstanceAccessControlAttributeConfiguration
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - identitystore:DeleteGroup
+                  - identitystore:ListGroups
+                  - identitystore:DescribeGroup
+                Resource: "*"
 
   #---------------------------------------------------------------------------
   # 2. Cleanup Orchestrator Lambda
@@ -154,6 +185,8 @@ Resources:
         Variables:
           DRY_RUN: !Ref DryRun
           PROJECT_TAG: chukky-ct
+          SSO_INSTANCE_ARN: !Ref SSOInstanceArn
+          IDENTITY_STORE_ID: !Ref IdentityStoreId
       Code:
         ZipFile: |
           """
@@ -166,11 +199,14 @@ Resources:
           4. Config rules & conformance packs
           5. Control Tower enabled controls
           6. SCPs (Service Control Policies)
-          7. StackSet instances & StackSets
-          8. S3 buckets (empty then delete)
-          9. SNS topics
-          10. IAM roles
-          11. CloudFormation stacks
+          7. SSO account assignments & permission sets (Module 7b)
+          8. Identity Store groups (Module 7b)
+          9. ABAC configuration (Module 7b)
+          10. StackSet instances & StackSets
+          11. S3 buckets (empty then delete)
+          12. SNS topics
+          13. IAM roles
+          14. CloudFormation stacks
           """
           import boto3
           import json
@@ -242,6 +278,92 @@ Resources:
               except Exception as e:
                   logger.error(f"Error cleaning Config rules: {e}")
 
+          def cleanup_sso_assignments(sso_instance_arn):
+              """Delete SSO account assignments for chukky-ct permission sets."""
+              sso = boto3.client('sso-admin')
+              try:
+                  ps_paginator = sso.get_paginator('list_permission_sets')
+                  for page in ps_paginator.paginate(InstanceArn=sso_instance_arn):
+                      for ps_arn in page.get('PermissionSets', []):
+                          ps = sso.describe_permission_set(
+                              InstanceArn=sso_instance_arn,
+                              PermissionSetArn=ps_arn
+                          )['PermissionSet']
+                          ps_name = ps.get('Name', '')
+                          # Only clean up known chukky-ct permission sets
+                          if ps_name in ['AdministratorAccess', 'ReadOnlyAccess',
+                                         'PowerUserAccess', 'S3-Admin']:
+                              aa_paginator = sso.get_paginator('list_account_assignments')
+                              # List accounts for this permission set
+                              acct_paginator = sso.get_paginator('list_accounts_for_provisioned_permission_set')
+                              for acct_page in acct_paginator.paginate(
+                                  InstanceArn=sso_instance_arn,
+                                  PermissionSetArn=ps_arn
+                              ):
+                                  for acct_id in acct_page.get('AccountIds', []):
+                                      for aa_page in aa_paginator.paginate(
+                                          InstanceArn=sso_instance_arn,
+                                          AccountId=acct_id,
+                                          PermissionSetArn=ps_arn
+                                      ):
+                                          for aa in aa_page.get('AccountAssignments', []):
+                                              log_action("Delete SSO assignment",
+                                                  f"{ps_name} -> {acct_id} ({aa['PrincipalType']}:{aa['PrincipalId']})")
+                                              if not DRY_RUN:
+                                                  sso.delete_account_assignment(
+                                                      InstanceArn=sso_instance_arn,
+                                                      TargetId=acct_id,
+                                                      TargetType='AWS_ACCOUNT',
+                                                      PermissionSetArn=ps_arn,
+                                                      PrincipalType=aa['PrincipalType'],
+                                                      PrincipalId=aa['PrincipalId']
+                                                  )
+                              log_action("Delete permission set", ps_name)
+                              if not DRY_RUN:
+                                  sso.delete_permission_set(
+                                      InstanceArn=sso_instance_arn,
+                                      PermissionSetArn=ps_arn
+                                  )
+              except Exception as e:
+                  logger.error(f"Error cleaning SSO assignments: {e}")
+
+          def cleanup_identity_store_groups(identity_store_id):
+              """Delete Identity Store groups created by chukky-ct."""
+              ids = boto3.client('identitystore')
+              known_groups = ['AWS-Admins', 'AWS-ReadOnly', 'AWS-PowerUsers',
+                              'AWS-SecurityAuditors']
+              try:
+                  paginator = ids.get_paginator('list_groups')
+                  for page in paginator.paginate(IdentityStoreId=identity_store_id):
+                      for group in page.get('Groups', []):
+                          if group['DisplayName'] in known_groups:
+                              log_action("Delete Identity Store group",
+                                  group['DisplayName'])
+                              if not DRY_RUN:
+                                  ids.delete_group(
+                                      IdentityStoreId=identity_store_id,
+                                      GroupId=group['GroupId']
+                                  )
+              except Exception as e:
+                  logger.error(f"Error cleaning Identity Store groups: {e}")
+
+          def cleanup_abac_config(sso_instance_arn):
+              """Delete ABAC attribute configuration."""
+              sso = boto3.client('sso-admin')
+              try:
+                  sso.describe_instance_access_control_attribute_configuration(
+                      InstanceArn=sso_instance_arn
+                  )
+                  log_action("Delete ABAC config", sso_instance_arn)
+                  if not DRY_RUN:
+                      sso.delete_instance_access_control_attribute_configuration(
+                          InstanceArn=sso_instance_arn
+                      )
+              except sso.exceptions.ResourceNotFoundException:
+                  logger.info("No ABAC configuration found, skipping.")
+              except Exception as e:
+                  logger.error(f"Error cleaning ABAC config: {e}")
+
           def cleanup_stacks(region):
               """Delete CloudFormation stacks."""
               cfn = boto3.client('cloudformation', region_name=region)
@@ -264,13 +386,27 @@ Resources:
                   'steps': []
               }
 
+              sso_arn = os.environ.get('SSO_INSTANCE_ARN', '')
+              ids_id = os.environ.get('IDENTITY_STORE_ID', '')
+
               steps = [
                   ("EventBridge Rules", lambda: cleanup_eventbridge_rules(region)),
                   ("Lambda Functions", lambda: cleanup_lambda_functions(region)),
                   ("Config Rules", cleanup_config_rules),
                   ("S3 Buckets", cleanup_s3_buckets),
-                  ("CloudFormation Stacks", lambda: cleanup_stacks(region)),
               ]
+
+              # Module 7b — Identity Center cleanup (run before stack deletion)
+              if sso_arn:
+                  steps.append(("SSO Account Assignments & Permission Sets",
+                      lambda: cleanup_sso_assignments(sso_arn)))
+                  steps.append(("ABAC Configuration",
+                      lambda: cleanup_abac_config(sso_arn)))
+              if ids_id:
+                  steps.append(("Identity Store Groups",
+                      lambda: cleanup_identity_store_groups(ids_id)))
+
+              steps.append(("CloudFormation Stacks", lambda: cleanup_stacks(region)))
 
               for step_name, step_func in steps:
                   try:
@@ -337,7 +473,19 @@ Outputs:
          aws cloudformation delete-stack-instances --stack-set-name <NAME> --regions us-east-1 us-west-2 --no-retain-stacks --deployment-targets OrganizationalUnitIds=<OU_ID>
          aws cloudformation delete-stack-set --stack-set-name <NAME>
 
-      4. DELETE STACKS (reverse module order)
+      4. CLEAN UP IAM IDENTITY CENTER (Module 7b)
+         # Delete account assignments first, then permission sets, groups, ABAC
+         # Option A: delete the CloudFormation stack (handles all)
+         aws cloudformation delete-stack --stack-name chukky-ct-auth-authz
+         # Option B: manual cleanup (if stack delete fails)
+         # Deregister delegated admin:
+         aws organizations deregister-delegated-administrator \
+           --account-id <DELEGATED_ADMIN_ACCOUNT_ID> \
+           --service-principal sso.amazonaws.com
+         # Revert identity source to Identity Center directory (console only)
+
+      5. DELETE STACKS (reverse module order)
+         aws cloudformation delete-stack --stack-name chukky-ct-auth-authz
          aws cloudformation delete-stack --stack-name chukky-ct-monitoring
          aws cloudformation delete-stack --stack-name chukky-ct-lifecycle
          aws cloudformation delete-stack --stack-name chukky-ct-aft
@@ -350,10 +498,10 @@ Outputs:
          aws cloudformation delete-stack --stack-name chukky-ct-ous
          aws cloudformation delete-stack --stack-name chukky-ct-landing-zone
 
-      5. DEREGISTER OUs FROM CONTROL TOWER
+      6. DEREGISTER OUs FROM CONTROL TOWER
          # In the CT console: Settings → Deregister each custom OU
 
-      6. DELETE THE CLEANUP STACK ITSELF
+      7. DELETE THE CLEANUP STACK ITSELF
          aws cloudformation delete-stack --stack-name chukky-ct-cleanup
 
   CleanupFunctionArn:
