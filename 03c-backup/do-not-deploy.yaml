@@ -1,0 +1,228 @@
+# 2b. Reference — Resources CT Auto-Creates in Member Accounts per OU
+# When you call EnableBaseline (BackupBaseline) on an OU, Control Tower automatically creates the following in each enrolled member account. 
+# This template is for reference only — CT manages these resources:
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  REFERENCE ONLY — Resources that AWS Control Tower automatically creates
+  in each member account when BackupBaseline is enabled on an OU.
+  DO NOT deploy this manually — CT manages these resources.
+
+Parameters:
+  CentralBackupAccountId:
+    Type: String
+    Description: Account ID of the Central Backup account
+    AllowedPattern: '^\d{12}$'
+
+  BackupKMSKeyArn:
+    Type: String
+    Description: ARN of the multi-region KMS key for backup
+
+Resources:
+  ##---------------------------------------------------------------------------
+  ## 1. Local Backup Vault
+  ##    Created in every governed region of each enrolled account.
+  ##    Name: aws-controltower-local-backupvault-{region}
+  ##---------------------------------------------------------------------------
+  LocalBackupVault:
+    Type: AWS::Backup::BackupVault
+    Properties:
+      BackupVaultName: !Sub 'aws-controltower-local-backupvault-${AWS::Region}'
+      EncryptionKeyArn: !Ref BackupKMSKeyArn
+      BackupVaultTags:
+        aws-control-tower: managed-by-control-tower
+
+  ##---------------------------------------------------------------------------
+  ## 2. IAM Role for AWS Backup
+  ##    Name: aws-controltower-BackupRole
+  ##    Trust: backup.amazonaws.com
+  ##    Managed policies for backup, restore, and S3 operations
+  ##---------------------------------------------------------------------------
+  BackupRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: aws-controltower-BackupRole
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: backup.amazonaws.com
+            Action: 'sts:AssumeRole'
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForBackup'
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForRestores'
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AWSBackupServiceRolePolicyForS3Backup'
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AWSBackupServiceRolePolicyForS3Restore'
+      Tags:
+        - Key: aws-control-tower
+          Value: managed-by-control-tower
+
+  BackupRoleInlinePolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: aws-controltower-BackupRole-AdditionalPermissions
+      Roles:
+        - !Ref BackupRole
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action:
+              - 'backup:UpdateGlobalSettings'
+              - 'organizations:RegisterDelegatedAdministrator'
+              - 'organizations:EnableAWSServiceAccess'
+              - 'organizations:DeregisterDelegatedAdministrator'
+            Resource: '*'
+
+  ##---------------------------------------------------------------------------
+  ## 3. Hourly Backup Plan
+  ##    Tag selection: aws-control-tower-backuphourly : true
+  ##    Retention: 2 weeks local, NO cross-account copy
+  ##---------------------------------------------------------------------------
+  HourlyBackupPlan:
+    Type: AWS::Backup::BackupPlan
+    Properties:
+      BackupPlan:
+        BackupPlanName: aws-controltower-hourly-backup-plan
+        BackupPlanRule:
+          - RuleName: HourlyBackupRule
+            TargetBackupVault: !Ref LocalBackupVault
+            ScheduleExpression: 'cron(0 * * * ? *)'  # Every hour
+            StartWindowMinutes: 60
+            CompletionWindowMinutes: 180
+            Lifecycle:
+              DeleteAfterDays: 14   # 2 weeks retention in local vault
+        BackupPlanTags:
+          aws-control-tower: managed-by-control-tower
+
+  HourlyBackupSelection:
+    Type: AWS::Backup::BackupSelection
+    Properties:
+      BackupPlanId: !Ref HourlyBackupPlan
+      BackupSelection:
+        SelectionName: aws-controltower-hourly-selection
+        IamRoleArn: !GetAtt BackupRole.Arn
+        ListOfTags:
+          - ConditionType: STRINGEQUALS
+            ConditionKey: aws-control-tower-backuphourly
+            ConditionValue: 'true'
+
+  ##---------------------------------------------------------------------------
+  ## 4. Daily Backup Plan
+  ##    Tag selection: aws-control-tower-backupdaily : true
+  ##    Retention: 2 weeks local, 1 month in central vault
+  ##---------------------------------------------------------------------------
+  DailyBackupPlan:
+    Type: AWS::Backup::BackupPlan
+    Properties:
+      BackupPlan:
+        BackupPlanName: aws-controltower-daily-backup-plan
+        BackupPlanRule:
+          - RuleName: DailyBackupRule
+            TargetBackupVault: !Ref LocalBackupVault
+            ScheduleExpression: 'cron(0 5 * * ? *)'  # Daily at 05:00 UTC
+            StartWindowMinutes: 60
+            CompletionWindowMinutes: 720
+            Lifecycle:
+              DeleteAfterDays: 14   # 2 weeks in local vault
+            CopyActions:
+              - DestinationBackupVaultArn: !Sub 'arn:aws:backup:${AWS::Region}:${CentralBackupAccountId}:backup-vault:aws-controltower-central-backupvault-${AWS::Region}'
+                Lifecycle:
+                  DeleteAfterDays: 30  # 1 month in central vault
+        BackupPlanTags:
+          aws-control-tower: managed-by-control-tower
+
+  DailyBackupSelection:
+    Type: AWS::Backup::BackupSelection
+    Properties:
+      BackupPlanId: !Ref DailyBackupPlan
+      BackupSelection:
+        SelectionName: aws-controltower-daily-selection
+        IamRoleArn: !GetAtt BackupRole.Arn
+        ListOfTags:
+          - ConditionType: STRINGEQUALS
+            ConditionKey: aws-control-tower-backupdaily
+            ConditionValue: 'true'
+
+  ##---------------------------------------------------------------------------
+  ## 5. Weekly Backup Plan
+  ##    Tag selection: aws-control-tower-backupweekly : true
+  ##    Retention: 1 month local, 3 months in central vault
+  ##---------------------------------------------------------------------------
+  WeeklyBackupPlan:
+    Type: AWS::Backup::BackupPlan
+    Properties:
+      BackupPlan:
+        BackupPlanName: aws-controltower-weekly-backup-plan
+        BackupPlanRule:
+          - RuleName: WeeklyBackupRule
+            TargetBackupVault: !Ref LocalBackupVault
+            ScheduleExpression: 'cron(0 5 ? * 1 *)'  # Weekly on Sunday at 05:00 UTC
+            StartWindowMinutes: 60
+            CompletionWindowMinutes: 1440
+            Lifecycle:
+              DeleteAfterDays: 30   # 1 month in local vault
+            CopyActions:
+              - DestinationBackupVaultArn: !Sub 'arn:aws:backup:${AWS::Region}:${CentralBackupAccountId}:backup-vault:aws-controltower-central-backupvault-${AWS::Region}'
+                Lifecycle:
+                  DeleteAfterDays: 90  # 3 months in central vault
+        BackupPlanTags:
+          aws-control-tower: managed-by-control-tower
+
+  WeeklyBackupSelection:
+    Type: AWS::Backup::BackupSelection
+    Properties:
+      BackupPlanId: !Ref WeeklyBackupPlan
+      BackupSelection:
+        SelectionName: aws-controltower-weekly-selection
+        IamRoleArn: !GetAtt BackupRole.Arn
+        ListOfTags:
+          - ConditionType: STRINGEQUALS
+            ConditionKey: aws-control-tower-backupweekly
+            ConditionValue: 'true'
+
+  ##---------------------------------------------------------------------------
+  ## 6. Monthly Backup Plan
+  ##    Tag selection: aws-control-tower-backupmonthly : true
+  ##    Retention: 3 months local, 3 months in central vault
+  ##---------------------------------------------------------------------------
+  MonthlyBackupPlan:
+    Type: AWS::Backup::BackupPlan
+    Properties:
+      BackupPlan:
+        BackupPlanName: aws-controltower-monthly-backup-plan
+        BackupPlanRule:
+          - RuleName: MonthlyBackupRule
+            TargetBackupVault: !Ref LocalBackupVault
+            ScheduleExpression: 'cron(0 5 1 * ? *)'  # 1st of every month at 05:00 UTC
+            StartWindowMinutes: 60
+            CompletionWindowMinutes: 1440
+            Lifecycle:
+              DeleteAfterDays: 90   # 3 months in local vault
+            CopyActions:
+              - DestinationBackupVaultArn: !Sub 'arn:aws:backup:${AWS::Region}:${CentralBackupAccountId}:backup-vault:aws-controltower-central-backupvault-${AWS::Region}'
+                Lifecycle:
+                  DeleteAfterDays: 90  # 3 months in central vault
+        BackupPlanTags:
+          aws-control-tower: managed-by-control-tower
+
+  MonthlyBackupSelection:
+    Type: AWS::Backup::BackupSelection
+    Properties:
+      BackupPlanId: !Ref MonthlyBackupPlan
+      BackupSelection:
+        SelectionName: aws-controltower-monthly-selection
+        IamRoleArn: !GetAtt BackupRole.Arn
+        ListOfTags:
+          - ConditionType: STRINGEQUALS
+            ConditionKey: aws-control-tower-backupmonthly
+            ConditionValue: 'true'
+
+Outputs:
+  LocalBackupVaultArn:
+    Description: Local backup vault ARN
+    Value: !GetAtt LocalBackupVault.BackupVaultArn
+
+  BackupRoleArn:
+    Description: IAM role ARN for AWS Backup
+    Value: !GetAtt BackupRole.Arn

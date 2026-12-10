@@ -1,5 +1,17 @@
 # Chukky-CT
 
+# Docs for reference 
+# Prerequisites: https://docs.aws.amazon.com/controltower/latest/userguide/lz-apis-cfn-setup.html
+
+# Landing Zone: https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-controltower-landingzone.html
+
+# Landing Zone cfn sample : https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-organizations-organization.html#aws-resource-organizations-organization-return-values
+
+# Landing zone manifest: https://docs.aws.amazon.com/controltower/latest/userguide/lz-manifest-file.html
+
+# Landing zone schemas: https://docs.aws.amazon.com/controltower/latest/userguide/landing-zone-schemas.html
+
+
 ### AWS Control Tower — CloudFormation Implementation
 
 Progressive CloudFormation templates implementing every concept from the
@@ -16,17 +28,29 @@ chukky-ct — Complete AWS Control Tower as CloudFormation deployed in us-east-1
 
 Module	Folder	What It Implements
 01	01-landing-zone/	AWS::ControlTower::LandingZone, centralized logging bucket (KMS-encrypted, lifecycle, object lock), org-wide CloudTrail, Config recorder
+
 02	02-organizational-units/	Security / Sandbox / Workloads (Production + Staging) / Infrastructure / PolicyStaging / Suspended OUs + Lambda custom resource to register OUs with CT
+
 03	03-account-factory/	Service Catalog portfolio & product, launch constraints, sample account provisioning via CloudFormationProvisionedProduct, tag policy
+
 04	04-preventive-controls/	8 SCPs: deny root, region restriction, deny leave org, protect CT resources, deny S3 public access, deny disable EBS encryption, deny unencrypted S3 uploads, deny IAM user creation
+
 05	05-detective-controls/	15 Org Config Rules: S3 encryption/public, EBS/RDS encryption, CloudTrail, VPC flow logs, access key rotation, password policy, root MFA, SSH, Lambda access, required tags, GuardDuty + conformance pack + auto-remediation
+
 06	06-proactive-controls/	4 CloudFormation Hook Lambdas: S3 encryption & public access, security group SSH/RDP, RDS encryption & public access, IAM wildcard policy validation
+
 07	07-control-tower-controls/	18 AWS::ControlTower::EnabledControl resources: preventive, detective, and proactive CT-native controls across Production, Workloads, Sandbox OUs
+
 08	08-customizations-cfct/	CfCT CodePipeline (Source → Validate → Approve → Deploy), CodeBuild projects with cfn-lint/cfn-nag, KMS encryption, EventBridge S3 trigger + sample manifest.yaml
+
 09	09-account-factory-terraform/	AFT prerequisites: VPC with VPC endpoints, 4 CodeCommit repos, DynamoDB tracking table, Step Functions state machine, SSM parameters
+
 10	10-lifecycle-events/	EventBridge rules for CreateManagedAccount, UpdateManagedAccount, drift detection, GuardDuty findings + Lambda handlers that baseline new accounts automatically
+
 11	11-monitoring-compliance/	Config Aggregator, Security Hub (FSBP + CIS standards), CloudWatch dashboard, metric filters (root usage, unauthorized calls, no-MFA logins), cost anomaly detection
+
 12	12-cleanup/	Cleanup Lambda orchestrator with dry-run mode + detailed manual cleanup instructions in Outputs
+
 
 # Key design choices:
 Every resource is tagged with Project: chukky-ct for easy identification and cleanup

@@ -22,6 +22,28 @@ Parameters:
     Description: Name for security roles account
     Default: ""
 
+  CentralBackupAccountEmail:
+    Type: String
+    Description: Email for the Central Backup account
+    Default: ""
+
+  CentralBackupAccountName:
+    Type: String
+    Default: Central Backup
+    Description: Name for the Central Backup account
+    Default: ""
+
+  BackupAdminAccountEmail:
+    Type: String
+    Description: Email for the Backup Administrator (delegated admin) account
+    Default: ""
+
+  BackupAdminAccountName:
+    Type: String
+    Default: Backup Administrator
+    Description: Name for the Backup Administrator account   
+    Default: "" 
+
 Resources:
   Organization:
     Type: AWS::Organizations::Organization
@@ -33,26 +55,148 @@ Resources:
 ##--------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 # Logging and Security Accounts
 # Create the centralized logging and security (audit) roles accounts within the organization.
-# Creates an AWS account that is automatically a member of the organization whose credentials made the request.
+# Creates an AWS accounts that are automatically a member of the organization whose credentials made the request.
 #If you include multiple accounts in a single template, you must use the DependsOn attribute on each account resource type so that the accounts are created sequentially. 
 #If you create multiple accounts at the same time, Organizations returns an error and the stack operation fails.
 #--------------------------------------------------------------------------------------------------------------------------------------------------------------------------
   LoggingAccount:
-    Type: 'AWS::Organizations::Account'
+    Type: AWS::Organizations::Account
     Properties:
       AccountName: !Ref LoggingAccountName
       Email: !Ref LoggingAccountEmail
       ParentIds: 
-        - !GetAtt Organization.RootId
+        - !GetAtt Organization.RootId # Could also be a specific OU (the Security OU in this case)in the organization if it already exist
+      Tags:
+        - Key: Purpose
+          Value: Logging
+        - Key: ManagedBy
+          Value: ControlTower-Backup
       
   SecurityAccount:
     DependsOn: LoggingAccount
-    Type: 'AWS::Organizations::Account'
+    Type: AWS::Organizations::Account
     Properties:
       AccountName: !Ref AuditAccountName
       Email: !Ref AuditAccountEmail
       ParentIds: 
-        - !GetAtt Organization.RootId
+        - !GetAtt Organization.RootId # Could also be a specific OU (the Security OU in this case)in the organization if it already exist
+      Tags:
+        - Key: Purpose
+          Value: Security and Audit purposes
+        - Key: ManagedBy
+          Value: ControlTower-Backup         
+
+  ##---------------------------------------------------------------------------
+  ##    Central Backup Account
+  ##    Stores the central backup vault (aws-controltower-central-backupvault-*)
+  ##    and cross-account backup copies in every governed region.
+  ##    Must exist in the org but NOT be enrolled in CT before enabling backup.
+  ##---------------------------------------------------------------------------
+  CentralBackupAccount:
+    Type: AWS::Organizations::Account
+    DependsOn: SecurityAccount
+    Properties:
+      AccountName: !Ref CentralBackupAccountName
+      Email: !Ref CentralBackupAccountEmail
+      ParentIds:
+        - !GetAtt Organization.RootId # Could also be a specific OU (the Security OU in this case)in the organization if it already exist
+      Tags:
+        - Key: Purpose
+          Value: CentralBackup
+        - Key: ManagedBy
+          Value: ControlTower-Backup
+
+  ##---------------------------------------------------------------------------
+  ##    Backup Administrator Account (Delegated Admin)
+  ##    Hosts Backup Audit Manager (BAM) report plans and aggregates all
+  ##    backup monitoring data (restore jobs, copy jobs) in an S3 bucket.
+  ##    Must exist in the org but NOT be enrolled in CT before enabling backup.
+  ##---------------------------------------------------------------------------
+  BackupAdminAccount:
+    Type: AWS::Organizations::Account
+    DependsOn: CentralBackupAccount
+    Properties:
+      AccountName: !Ref BackupAdminAccountName
+      Email: !Ref BackupAdminAccountEmail
+      ParentIds:
+        - !GetAtt Organization.RootId # Could also be a specific OU (the Security OU in this case)in the organization if it already exist
+      Tags:
+        - Key: Purpose
+          Value: BackupAdministrator
+        - Key: ManagedBy
+          Value: ControlTower-Backup        
+
+  ##---------------------------------------------------------------------------
+  ##    Multi-Region KMS Key for AWS Backup
+  ##    Required prerequisite: a multi-region KMS key specifically for
+  ##    cross-account backup encryption.
+  ##
+  ##    IMPORTANT: This creates the PRIMARY key. You must create REPLICA keys
+  ##    in every additional governed region (e.g. if you govern us-east-1 and
+  ##    us-west-2, create the primary in one and a replica in the other).
+  ##    Use aws kms replicate-key or a StackSet for replicas.
+  ##---------------------------------------------------------------------------
+  BackupKMSKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: Multi-region KMS key for AWS Backup with Control Tower
+      MultiRegion: true
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: '2012-10-17'
+        Id: backup-kms-key-policy
+        Statement:
+          ## Root account full access
+          - Sid: EnableIAMUserPermissions
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action: 'kms:*'
+            Resource: '*'
+
+          ## Allow all accounts in the organization to use the key for backup
+          - Sid: AllowOrganizationBackupAccess
+            Effect: Allow
+            Principal:
+              AWS: '*'
+            Action:
+              - 'kms:Decrypt'
+              - 'kms:DescribeKey'
+              - 'kms:GenerateDataKey*'
+              - 'kms:Encrypt'
+              - 'kms:ReEncrypt*'
+              - 'kms:GetKeyPolicy'
+              - 'kms:CreateGrant'
+              - 'kms:ListGrants'
+              - 'kms:RevokeGrant'
+            Resource: '*'
+            Condition:
+              StringEquals:
+                'aws:PrincipalOrgID': !GetAtt Organization.Id
+
+          ## Allow AWS Backup service
+          - Sid: AllowAWSBackupService
+            Effect: Allow
+            Principal:
+              Service: backup.amazonaws.com
+            Action:
+              - 'kms:Decrypt'
+              - 'kms:DescribeKey'
+              - 'kms:GenerateDataKey*'
+              - 'kms:Encrypt'
+              - 'kms:CreateGrant'
+            Resource: '*'
+      Tags:
+        - Key: Purpose
+          Value: ControlTower-Backup
+        - Key: aws-control-tower
+          Value: managed-by-control-tower
+
+  BackupKMSKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/ct-backup-key
+      TargetKeyId: !Ref BackupKMSKey
 
 #-------------------------------------------------------------------------------------
 # AWS Control Tower Roles and Policies
@@ -162,18 +306,51 @@ Outputs:
     Value: !GetAtt Organization.Id
     Export:
       Name: chukky-ct-organization-id
+
   RootId:
     Description: Organization Root ID (r-xxxx)
     Value: !GetAtt Organization.RootId
     Export:
       Name: chukky-ct-root-id
+
   LoggingAccountId:
     Description: AWS Account ID for the centralized logging account
     Value: !Ref LoggingAccount
     Export:
       Name: chukky-ct-logging-account-id
+
   AuditAccountId:
     Description: AWS Account ID for the security (audit) account
     Value: !Ref SecurityAccount
     Export:
       Name: chukky-ct-audit-account-id
+
+  BackupAdminAccountId:
+    Description: AWS Account ID for the backup administrator account
+    Value: !Ref BackupAdminAccount
+    Export:
+      Name: chukky-ct-backup-admin-account-id
+
+  CentralBackupAccountId:
+    Description: AWS Account ID for the centralized backup account
+    Value: !Ref CentralBackupAccount
+    Export:
+      Name: chukky-ct-central-backup-account-id
+
+  BackupKMSKeyId:
+    Description: KMS Key ID for the multi-region AWS Backup key
+    Value: !Ref BackupKMSKey
+    Export:
+      Name: chukky-ct-backup-kms-key-id
+
+  BackupKMSKeyArn:
+    Description: ARN for the multi-region AWS Backup KMS key
+    Value: !GetAtt BackupKMSKey.Arn
+    Export:
+      Name: chukky-ct-backup-kms-key-arn
+
+  BackupKMSKeyAlias:
+    Description: Alias for the multi-region AWS Backup KMS key
+    Value: !Ref BackupKMSKeyAlias
+    Export:
+      Name: chukky-ct-backup-kms-key-alias

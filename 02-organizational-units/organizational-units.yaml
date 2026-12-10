@@ -10,13 +10,13 @@ Description: >
 Parameters:
   SecurityOUId:
     Type: String
-    Default: "Already created and managed by Control Tower"
+    Default: "Created by default by CT and managed by Control Tower. Code here is for completeness"
     Description: >
       (Optional) If Control Tower already created the Security OU,
       provide its ID here and the template will skip creating it or enter any text like above.
   SandboxOUId:
     Type: String
-    Default: "Already created and managed by Control Tower"
+    Default: "Created by default by CT and managed by Control Tower. Code here is for completeness"
     Description: >
       (Optional) If Control Tower already created the Sandbox OU,
       provide its ID here and the template will skip creating it or enter any text like above.
@@ -33,10 +33,11 @@ Conditions:
 ###############################################################################
 Resources:
 
-  #---------------------------------------------------------------------------
-  # 1. Security OU — houses Audit & Log Archive accounts
+  #---------------------------------------------------------------------------------------
+  # 1. Security OU — houses Audit, Log, BackupAdmin, and Centralized log account accounts
   # Control Tower creates this by default; kept here for completeness.
-  #---------------------------------------------------------------------------
+  # So this section is included for completeness, and the resource is skipped since the OU is already created by Control Tower.
+  #---------------------------------------------------------------------------------------
   SecurityOU:
     Type: AWS::Organizations::OrganizationalUnit
     Condition: CreateSecurityOU
@@ -52,6 +53,7 @@ Resources:
   #---------------------------------------------------------------------------
   # 2. Sandbox OU — for developer experimentation with relaxed controls
   # Control Tower creates this by default; kept here for completeness.
+  # So this section is included for completeness, and the resource is skipped since the OU is already created by Control Tower.
   #---------------------------------------------------------------------------
   SandboxOU:
     Type: AWS::Organizations::OrganizationalUnit

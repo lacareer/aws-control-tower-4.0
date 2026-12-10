@@ -3,6 +3,7 @@ Description: >
   Chukky-CT Module 05 — Detective Controls (AWS Config Rules).
   Detects non-compliant resources after they are created.
   Deployed as organization-wide Config rules from the management account.
+  https://docs.aws.amazon.com/config/latest/developerguide/managed-rules-by-aws-config.html
 
 ###############################################################################
 # PARAMETERS
