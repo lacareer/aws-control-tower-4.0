@@ -1,3 +1,4 @@
+
 <!-- About Detective Controls -->
 https://docs.aws.amazon.com/config/latest/developerguide/managed-rules-by-aws-config.html
 
@@ -19,7 +20,7 @@ These use two different AWS services to achieve similar detective goals, but the
 
    Deployed from	            Management account via Organizations	                  Management account via Control Tower
 
-   Underlying mechanism	      Directly creates Config rules across member accounts	      Control Tower enables a managed control from its Controls Library(Config rule, an SCP, or a CFN hook) 
+   Underlying mechanism	      Directly creates Config rules across member accounts	   Control Tower enables a managed control from its Controls Library(Config rule, an SCP, or a CFN hook) 
 
 
 With AWS::Config::OrganizationConfigRule, you're talking to AWS Config's API directly. 

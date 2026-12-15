@@ -10,13 +10,13 @@ Description: >
 Parameters:
   SecurityOUId:
     Type: String
-    Default: "Created by default by CT and managed by Control Tower. Code here is for completeness"
+    Default: "Enter the SecurityOU ID if already created by Control Tower. Created by default by CT and managed by Control Tower. Code here is for completeness"
     Description: >
       (Optional) If Control Tower already created the Security OU,
       provide its ID here and the template will skip creating it or enter any text like above.
   SandboxOUId:
     Type: String
-    Default: "Created by default by CT and managed by Control Tower. Code here is for completeness"
+    Default: "Enter the SandboxOU ID if already created by Control Tower. Created by default by CT and managed by Control Tower. Code here is for completeness"
     Description: >
       (Optional) If Control Tower already created the Sandbox OU,
       provide its ID here and the template will skip creating it or enter any text like above.
@@ -33,11 +33,11 @@ Conditions:
 ###############################################################################
 Resources:
 
-  #---------------------------------------------------------------------------------------
+  #---------------------------------------------------------------------------------------------------------------------------------------------------
   # 1. Security OU — houses Audit, Log, BackupAdmin, and Centralized log account accounts
   # Control Tower creates this by default; kept here for completeness.
-  # So this section is included for completeness, and the resource is skipped since the OU is already created by Control Tower.
-  #---------------------------------------------------------------------------------------
+  # So this section is included for completeness, and the resource is skipped since the OU is already created by Control Tower and condition is false.
+  #---------------------------------------------------------------------------------------------------------------------------------------------------
   SecurityOU:
     Type: AWS::Organizations::OrganizationalUnit
     Condition: CreateSecurityOU
@@ -50,11 +50,11 @@ Resources:
         - Key: ManagedBy
           Value: CloudFormation
 
-  #---------------------------------------------------------------------------
+  #---------------------------------------------------------------------------------------------------------------------------------------------------
   # 2. Sandbox OU — for developer experimentation with relaxed controls
   # Control Tower creates this by default; kept here for completeness.
-  # So this section is included for completeness, and the resource is skipped since the OU is already created by Control Tower.
-  #---------------------------------------------------------------------------
+  # So this section is included for completeness, and the resource is skipped since the OU is already created by Control Tower and condition is false.
+  #---------------------------------------------------------------------------------------------------------------------------------------------------
   SandboxOU:
     Type: AWS::Organizations::OrganizationalUnit
     Condition: CreateSandboxOU
@@ -254,13 +254,14 @@ Resources:
     Properties:
       ServiceToken: !GetAtt OURegistrationFunction.Arn
       OrganizationalUnitId: !GetAtt InfrastructureOU.Id
-
-  RegisterSandboxOU:
-    Type: Custom::OURegistration
-    DependsOn: OURegistrationFunction
-    Properties:
-      ServiceToken: !GetAtt OURegistrationFunction.Arn
-      OrganizationalUnitId: !GetAtt SandboxOU.Id
+# # We will use CT baseline as an alternative to register the Sandbox OU or any other OU for that matter
+# # shown in 03b-baseline/baseline.yaml
+#   RegisterSandboxOU:
+#     Type: Custom::OURegistration
+#     DependsOn: OURegistrationFunction
+#     Properties:
+#       ServiceToken: !GetAtt OURegistrationFunction.Arn
+#       OrganizationalUnitId: !GetAtt SandboxOU.Id
   RegisterLabOU:
     Type: Custom::OURegistration
     DependsOn: OURegistrationFunction
@@ -285,7 +286,10 @@ Outputs:
   SandboxOUId:
     Condition: CreateSandboxOU
     Description: Sandbox OU ID
-    Value: !GetAtt SandboxOU.Id
+    Value: !If
+      - CreateSandboxOU
+      - !GetAtt SandboxOU.Id
+      - !Ref SandboxOUId
     Export:
       Name: chukky-ct-sandbox-ou-id
 
@@ -293,7 +297,7 @@ Outputs:
     Description: Lab OU ID
     Value: !GetAtt LabOU.Id
     Export:
-      Name: chukky-ct-sandbox-ou-id
+      Name: chukky-ct-lab-ou-id
 
   WorkloadsOUId:
     Description: Workloads OU ID

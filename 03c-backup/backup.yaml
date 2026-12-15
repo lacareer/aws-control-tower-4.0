@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: 'EC2 instance with EBS volume encrypted using Customer Managed Key'
+Description: 'EC2 instance with EBS volume encrypted using Customer Managed Key to test hourly and daily backups'
 
 Parameters:
   InstanceType:
@@ -115,6 +115,8 @@ Resources:
             DeleteOnTermination: true
       Tags:
         - Key: aws-control-tower-backupdaily
+          Value: true
+        - Key: aws-control-tower-backuphourly
           Value: true
         - Key: Name
           Value: Chukky-EC2-Encrypted

@@ -1,3 +1,13 @@
+ <!-- Controls types and docs -->
+- https://docs.aws.amazon.com/controltower/latest/controlreference/mandatory-controls.html
+
+- https://docs.aws.amazon.com/controltower/latest/controlreference/proactive-controls.html
+
+- https://docs.aws.amazon.com/controltower/latest/controlreference/preventive-controls.html
+
+- https://docs.aws.amazon.com/controltower/latest/controlreference/detective-controls.html
+
+- https://docs.aws.amazon.com/controltower/latest/controlreference/elective-controls.html
 
 
 What is the difference in using AWS::Config::OrganizationConfigRule for detective control and  AWS::ControlTower::EnabledControl as shown in 04-detective-controls/detective-controls-config.yaml and 07/control-tower-control/ct-enabled-controls.yaml respectively?
@@ -8,12 +18,13 @@ AWS::Config::OrganizationConfigRule (Module 04) vs AWS::ControlTower::EnabledCon
 These use two different AWS services to achieve similar detective goals, but they differ in management plane, scope, lifecycle, and integration depth.
 
 # 1. Management Plane
-***S/N                        Config OrganizationConfigRule	                        ControlTower EnabledControl***
-   Service	                AWS Config (directly)	                                AWS Control Tower
+***S/N                      Config OrganizationConfigRule	                         ControlTower EnabledControl***
+   Service	                AWS Config (directly)	                                  AWS Control Tower
 
-   Deployed from	        Management account via Organizations	                Management account via Control Tower
+   Deployed from	          Management account via Organizations	                   Management account via Control Tower
 
-   Underlying mechanism	    Directly creates Config rules across member accounts	Control Tower enables a managed control from its Controls Library(Config rule, an SCP, or a CFN hook) 
+   Underlying mechanism	    Directly creates Config rules across member accounts	    Control Tower enables a managed control from its Controls Library
+                                                                                     (Config rule, an SCP, or a CFN hook) 
 
 
 With AWS::Config::OrganizationConfigRule, you're talking to AWS Config's API directly. 
@@ -30,8 +41,8 @@ AWS::Config::OrganizationConfigRule can only do detective controls (evaluate res
 
 AWS::ControlTower::EnabledControl is a unified interface that covers all three control behaviors through a single resource type:
 
-***Behavior	    Underlying Mechanism	            Example in your template**
-   Preventive	Service Control Policy (SCP)	    AWS-GR_RESTRICTED_SSH (blocks SSH at the API level)
+***Behavior	    Underlying Mechanism	             Example in your template**
+   Preventive	Service Control Policy (SCP)	       AWS-GR_RESTRICTED_SSH (blocks SSH at the API level)
    Detective	AWS Config rule (managed by CT)	    AWS-GR_S3_BUCKET_PUBLIC_READ_PROHIBITED
    Proactive	CloudFormation Hook	                CT.S3.PR.1 (blocks non-versioned S3 buckets at deploy time)
 

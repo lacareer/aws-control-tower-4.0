@@ -1,5 +1,7 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Create an all-features AWS organization for the Control Tower workshop in management account.
+Description: >
+  Create an all-features AWS organization for the Control Tower workshop in management account.
+  https://docs.aws.amazon.com/controltower/latest/userguide/lz-api-prereques.html
 
 Parameters:
   LoggingAccountEmail:
@@ -198,9 +200,13 @@ Resources:
       AliasName: alias/ct-backup-key
       TargetKeyId: !Ref BackupKMSKey
 
-#-------------------------------------------------------------------------------------
+#-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+# Prerequisites for launching a landing zone using CloudFormation
+# https://docs.aws.amazon.com/controltower/latest/userguide/lz-apis-cfn-setup.html
 # AWS Control Tower Roles and Policies
-#-------------------------------------------------------------------------------------
+# https://docs.aws.amazon.com/controltower/latest/userguide/lz-api-prereques.html
+# see step 3 of the above link, follow each link therein, and note how the managed roles have replaced the previous inline policies that used to be attached to the Control Tower service roles.
+#-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
   AWSControlTowerAdmin:
     Type: 'AWS::IAM::Role'
     Properties:
@@ -217,6 +223,7 @@ Resources:
         - !Sub >-
           arn:${AWS::Partition}:iam::aws:policy/service-role/AWSControlTowerServiceRolePolicy
 
+  # inline policy that is attached to the respective role above using the role property
   AWSControlTowerAdminPolicy:
     Type: 'AWS::IAM::Policy'
     Properties:
@@ -242,7 +249,11 @@ Resources:
               Service: cloudtrail.amazonaws.com
             Action: 'sts:AssumeRole'
       Path: '/service-role/'
+      ManagedPolicyArns:
+        - !Sub >-
+          arn:${AWS::Partition}:iam::aws:policy/service-role/AWSControlTowerCloudTrailRolePolicy      
 
+  # inline policy that is attached to the respective role above using the role property
   AWSControlTowerCloudTrailRolePolicy:
     Type: 'AWS::IAM::Policy'
     Properties:
@@ -252,13 +263,18 @@ Resources:
         Statement:
           - Action:
               - 'logs:CreateLogStream'
+            Resource: !Sub >-
+              arn:${AWS::Partition}:logs:*:*:log-group:aws-controltower/CloudTrailLogs:*
+            Effect: Allow
+          - Action:
               - 'logs:PutLogEvents'
             Resource: !Sub >-
               arn:${AWS::Partition}:logs:*:*:log-group:aws-controltower/CloudTrailLogs:*
             Effect: Allow
       Roles:
         - !Ref AWSControlTowerCloudTrailRole
-
+        
+  # (not required for landing zone version 4.0 and later)
   AWSControlTowerConfigAggregatorRoleForOrganizations:
     Type: 'AWS::IAM::Role'
     Properties:
@@ -286,7 +302,8 @@ Resources:
               Service: cloudformation.amazonaws.com
             Action: 'sts:AssumeRole'
       Path: '/service-role/'
-      
+
+  # inline policy that is attached to the respective role above using the role property      
   AWSControlTowerStackSetRolePolicy:
     Type: 'AWS::IAM::Policy'
     Properties:

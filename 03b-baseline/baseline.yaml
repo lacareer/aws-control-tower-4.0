@@ -1,28 +1,43 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: 'Register an OU with AWS Control Tower'
+Description: >
+  #########################################################################################################################################
+  # Enable AWSControlTowerBaseline on the Sandbox OU
+  #
+  # This is the CloudFormation equivalent of "Register OU" instead of using custom resource in organizational-units.yaml or the console.
+  # It applies:
+  #   - Mandatory detective controls (Config rules)
+  #   - AWSControlTowerExecution role in each member account
+  #   - Config recorder/delivery channel in each account
+  #   - Service-linked Config rules for detective controls
+  #
+  # The operation runs asynchronously (10-30 min depending on account count).
+  #########################################################################################################################################
 Parameters:
   CTBaselineId:
     Type: String
     Description: 'The ID of the AWSControlTowerBaseline baseline'
-  OUId:
-    Type: String
-    Description: 'The ID of the Organizational Unit to register'
-  OrganizationId:
-    Type: String
-    Description: 'The ID of your AWS Organization'
+    Default: 'AWSControlTowerBaseline'
   IdCBaselineId:
     Type: String
-    Description: 'The ID of the enabled baseline for Identity Center (optional)'
+    Description: 'The ID of the enabled baseline for Identity Center (optional). Grab from console'
     Default: ''
+  BaselineVersion:
+    Type: String
+    Default: '4.0'
+    Description: >
+      Baseline version to enable. Must match the landing zone version.    
 Conditions:
   HasIdCBaselineId: !Not [!Equals [!Ref IdCBaselineId, '']]
 Resources:
-  RegisterOU:
+  OrgSandboxOU:
     Type: AWS::ControlTower::EnabledBaseline
     Properties:
       BaselineIdentifier: !Sub 'arn:aws:controltower:${AWS::Region}::baseline/${CTBaselineId}'
-      BaselineVersion: '4.0'
-      TargetIdentifier: !Sub 'arn:aws:organizations::${AWS::AccountId}:ou/${OrganizationId}/${OUId}'
+      BaselineVersion: !Ref BaselineVersion
+      TargetIdentifier: !Sub 
+        - 'arn:aws:organizations::${AWS::AccountId}:ou/${OrganizationId}/${SandboxOUId}'
+        - SandboxOUId: !ImportValue chukky-ct-sandbox-ou-id
+        - OrganizationId: !ImportValue chukky-ct-organization-id
       Parameters: !If 
         - HasIdentityCenterBaselineId
         - - Key: 'IdentityCenterEnabledBaselineArn'
@@ -30,5 +45,7 @@ Resources:
         - !Ref AWS::NoValue
 Outputs:
   EnabledBaselineArn:
-    Description: 'The ARN of the enabled baseline'
-    Value: !Ref RegisterOU
+    Description: ARN of the enabled baseline on Sandbox OU
+    Value: !GetAtt OrgSandboxOU.EnabledBaselineIdentifier
+    Export:
+      Name: !Sub '${AWS::StackName}-SandboxBaselineArn'

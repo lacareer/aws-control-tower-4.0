@@ -31,32 +31,15 @@ Parameters:
 
   LoggingBucketRetentionDays:
     Type: Number
-    Default: 365
+    Default: 1
     AllowedValues: [1, 30, 60, 90, 180, 365, 730]
     Description: Retention in days for the centralized logging S3 bucket
 
   AccessLoggingBucketRetentionDays:
     Type: Number
-    Default: 365
+    Default: 1
+    AllowedValues: [1, 30, 60, 90, 180, 365, 730]
     Description: Retention for access-logging bucket
-
-  # OrganizationTrailEnabled:
-  #   Type: String
-  #   Default: "true"
-  #   AllowedValues: ["true", "false"]
-  #   Description: >
-  #     Enable CT-managed organization-wide CloudTrail (v4.0 feature).
-  #     CT now creates and manages the org trail directly — no separate
-  #     CloudTrail resource needed.
-
-  # RegionDenyEnabled:
-  #   Type: String
-  #   Default: "true"
-  #   AllowedValues: ["true", "false"]
-  #   Description: >
-  #     Enable CT-managed region deny control (v4.0 feature).
-  #     Replaces the manual region-restriction SCP. CT enforces the
-  #     governed-regions list as a preventive guardrail automatically.
 
   IdentityCenterEnabled:
     Type: String
@@ -68,7 +51,7 @@ Parameters:
 
   BackupPolicyEnabled:
     Type: String
-    Default: "false"
+    Default: "true"
     AllowedValues: ["true", "false"]
     Description: >
       Enable organization backup policy (v4.0 feature).
@@ -111,7 +94,17 @@ Resources:
   #    - identityCenter: IAM Identity Center config integrated into manifest
   #    - backupPolicy: Optional org-level backup policy support
   #    - KMS key reference in cloudTrail for CT-managed encryption
-  #---------------------------------------------------------------------------
+  # 
+  # 2.Important Notes
+  #     - All enabled flags are required in the manifest.
+  #     - If you disable AWS Config integration ("config.enabled": false), you must also disable the following integrations:
+  #     - Security Roles ("securityRoles.enabled": false)
+  #     - Access Management ("accessManagement.enabled": false)
+  #     - Backup ("backup.enabled": false)
+  #     - Account IDs must be valid 12-digit AWS account IDs.
+  #     - KMS key ARNs must be valid AWS KMS key ARNs.
+  #     - Retention days must be at least 1.
+#--------------------------------------------------------------------------
   ControlTowerLandingZone:
     Type: AWS::ControlTower::LandingZone
     Properties:
@@ -127,13 +120,17 @@ Resources:
         #   enabled: !Ref BackupPolicyEnabled   
         ### make sure to have the BackupAdmin and Central Backup accounts created before enabling this configuration
         backup:
-          enabled: true
+          enabled: !Ref BackupPolicyEnabled
           configurations:
             centralBackup:
               accountId: !ImportValue chukky-ct-central-backup-account-id
             backupAdmin:
               accountId: !ImportValue chukky-ct-backup-admin-account-id
             kmsKeyArn: !ImportValue chukky-ct-backup-kms-key-arn
+        securityRoles:
+          accountId: !ImportValue chukky-ct-audit-account-id
+          enabled: !Ref SecurityRolesEnabled
+        ## 1. CT creates/manages the s3 bucket used for centralized logging. Make sure to create the KMS key when you add it.
         centralizedLogging:
           enabled: !Ref CentralizedLoggingEnabled
           accountId: !ImportValue chukky-ct-logging-account-id
@@ -143,16 +140,30 @@ Resources:
             accessLoggingBucket:
               retentionDays: !Ref AccessLoggingBucketRetentionDays
             kmsKeyArn: !GetAtt LoggingKMSKey.Arn
-        securityRoles:
+        config:
           accountId: !ImportValue chukky-ct-audit-account-id
-          enabled: !Ref SecurityRolesEnabled
-        ## Not added to save cost on lab. Make sure to create the Centralized/Access Logging bucket and KMS key when you add it.
+          enabled: true
+          configurations:
+            loggingBucket: !Ref LoggingBucketRetentionDays
+            accessLoggingBucket: !Ref AccessLoggingBucketRetentionDays
+            kmsKeyArn: !GetAtt LoggingKMSKey.Arn
+        ## 2. same as centralizedLogging/config properties above but with a custom s3 bucket. Make sure to create the Centralized/Access Logging bucket and KMS key when you add it.
+        # ## Note that it is either 1 or 2 and not both.
+        # centralizedLogging:
+        #   enabled: !Ref CentralizedLoggingEnabled
+        #   accountId: !ImportValue chukky-ct-logging-account-id
+        #   configurations:
+        #     customLoggingBucket:
+        #       bucketArn: <enter-your-bucket-arn-here>
+        #       bucketAccountId: <enter-your-bucket-account-id-here>
+        #     kmsKeyArn: !GetAtt LoggingKMSKey.Arn        
         # config:
         #   accountId: !ImportValue chukky-ct-audit-account-id
         #   enabled: true
         #   configurations:
-        #     loggingBucket: !Ref LoggingBucketRetentionDays
-        #     accessLoggingBucket: !Ref AccessLoggingBucketRetentionDays
+        #     customLoggingBucket:
+        #       bucketArn: <enter-your-bucket-arn-here>
+        #       bucketAccountId: <enter-your-bucket-account-id-here>
         #     kmsKeyArn: !GetAtt LoggingKMSKey.Arn
       Tags:
         - Key: Project

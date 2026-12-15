@@ -6,6 +6,22 @@ Description: >
   AWS-GR_DETECT_CLOUDTRAIL_ENABLED_ON_MEMBER_ACCOUNTS  This detective control detects whether an account has AWS CloudTrail or CloudTrail Lake enabled
   AWS-GR_RESTRICT_ROOT_USER_ACCESS_KEYS  This preventive control disallows creation of access keys for the root user
   AWS-GR_RESTRICT_ROOT_USER  This preventive control disallows creation of access keys for the root user
+  #################################################################################################
+  # Detective Control
+  #
+  # Service-linked Config rules cannot be edited directly in Config.
+  # They are managed entirely through Control Tower enable/disable operations.
+  #
+  # Noncompliant resources appear in:
+  #   - Config aggregator in the Security (audit) account
+  #   - Control Tower console under Control details
+  #    https://docs.aws.amazon.com/controltower/latest/controlreference/controls-reference.html
+  #    https://docs.aws.amazon.com/controltower/latest/controlreference/enable-controls.html
+  #    https://docs.aws.amazon.com/controltower/latest/APIReference/Welcome.html
+  #    https://docs.aws.amazon.com/controltower/latest/APIReference/API_EnableControl.html
+
+  ✅The limit for EnableControl and DisableControl updates in AWS Control Tower is 100 concurrent operations.
+  #################################################################################################  
 
 Parameters:
     ouId:
@@ -25,19 +41,39 @@ Resources:
         Type: AWS::ControlTower::EnabledControl
         Properties:
             ControlIdentifier: !Sub "arn:aws:controltower:${AWS::Region}::control/AWS-GR_ENCRYPTED_VOLUMES"
-            TargetIdentifier: !Sub "arn:aws:organizations::${AWS::AccountId}:ou/${orgId}/${ouId}"
+            TargetIdentifier: !Sub 
+                - "arn:aws:organizations::${AWS::AccountId}:ou/${orgId}/${ouId}"
+                - orgId: !ImportValue chukky-ct-organization-id
+                - ouId: !ImportValue chukky-ct-sandbox-ou-id
     Control2:
         Type: AWS::ControlTower::EnabledControl
         Properties:
             ControlIdentifier: !Sub "arn:aws:controltower:${AWS::Region}::control/AWS-GR_DETECT_CLOUDTRAIL_ENABLED_ON_MEMBER_ACCOUNTS"
-            TargetIdentifier: !Sub "arn:aws:organizations::${AWS::AccountId}:ou/${orgId}/${ouId}"
+            TargetIdentifier: !Sub 
+                - "arn:aws:organizations::${AWS::AccountId}:ou/${orgId}/${ouId}"
+                - orgId: !ImportValue chukky-ct-organization-id
+                - ouId: !ImportValue chukky-ct-sandbox-ou-id
+    Control2:
+        Type: AWS::ControlTower::EnabledControl
+        Properties:
+            ControlIdentifier: !Sub "arn:aws:controltower:${AWS::Region}::control/AWS-GR_DETECT_CLOUDTRAIL_ENABLED_ON_MEMBER_ACCOUNTS"
+            TargetIdentifier: !Sub 
+                - "arn:aws:organizations::${AWS::AccountId}:ou/${orgId}/${ouId}"
+                - orgId: !ImportValue chukky-ct-organization-id
+                - ouId: !ImportValue chukky-ct-sandbox-ou-id
     Control3:
         Type: AWS::ControlTower::EnabledControl
         Properties:
             ControlIdentifier: !Sub "arn:aws:controltower:${AWS::Region}::control/AWS-GR_RESTRICT_ROOT_USER_ACCESS_KEYS"
-            TargetIdentifier: !Sub "arn:aws:organizations::${AWS::AccountId}:ou/${orgId}/${ouId}"
+            TargetIdentifier: !Sub 
+                - "arn:aws:organizations::${AWS::AccountId}:ou/${orgId}/${ouId}"
+                - orgId: !ImportValue chukky-ct-organization-id
+                - ouId: !ImportValue chukky-ct-sandbox-ou-id
     Control4:
         Type: AWS::ControlTower::EnabledControl
         Properties:
             ControlIdentifier: !Sub "arn:aws:controltower:${AWS::Region}::control/AWS-GR_RESTRICT_ROOT_USER"
-            TargetIdentifier: !Sub "arn:aws:organizations::${AWS::AccountId}:ou/${orgId}/${ouId}"
+            TargetIdentifier: !Sub 
+                - "arn:aws:organizations::${AWS::AccountId}:ou/${orgId}/${ouId}"
+                - orgId: !ImportValue chukky-ct-organization-id
+                - ouId: !ImportValue chukky-ct-sandbox-ou-id
