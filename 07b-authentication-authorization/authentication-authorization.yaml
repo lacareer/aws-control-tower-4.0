@@ -5,7 +5,7 @@ Description: >
   external Identity Provider (Microsoft Entra ID / Azure AD).
   Covers: ABAC attributes, permission sets, Identity Store groups, account
   assignments, and an SCP to protect the SCIM-provisioned directory.
-  Workshop: https://catalog.workshops.aws/control-tower/en-US/authentication-authorization
+  Sample: https://catalog.workshops.aws/control-tower/en-US/authentication-authorization
 
   ============================================================================
   MANUAL PRE-REQUISITES (complete these BEFORE deploying this stack):

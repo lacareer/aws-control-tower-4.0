@@ -12,7 +12,7 @@ Parameters:
   LoggingAccountName:
     Type: String
     Description: Name for centralized logging account
-    Default: ""
+    Default: "LogAccount"
 
   AuditAccountEmail:
     Type: String
@@ -22,7 +22,7 @@ Parameters:
   AuditAccountName:
     Type: String
     Description: Name for security roles account
-    Default: ""
+    Default: "AuditAccount"
 
   CentralBackupAccountEmail:
     Type: String
@@ -31,9 +31,8 @@ Parameters:
 
   CentralBackupAccountName:
     Type: String
-    Default: Central Backup
     Description: Name for the Central Backup account
-    Default: ""
+    Default: "BackupAccount"
 
   BackupAdminAccountEmail:
     Type: String
@@ -42,15 +41,14 @@ Parameters:
 
   BackupAdminAccountName:
     Type: String
-    Default: Backup Administrator
     Description: Name for the Backup Administrator account   
-    Default: "" 
+    Default: "BackupAdministrator"
 
 Resources:
   Organization:
     Type: AWS::Organizations::Organization
-    DeletionPolicy: Retain
-    UpdateReplacePolicy: Retain
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
     Properties:
       FeatureSet: ALL
 
@@ -200,13 +198,14 @@ Resources:
       AliasName: alias/ct-backup-key
       TargetKeyId: !Ref BackupKMSKey
 
-#-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+#------------------------------------------------------------------------------------------------------------------------------------
 # Prerequisites for launching a landing zone using CloudFormation
 # https://docs.aws.amazon.com/controltower/latest/userguide/lz-apis-cfn-setup.html
 # AWS Control Tower Roles and Policies
 # https://docs.aws.amazon.com/controltower/latest/userguide/lz-api-prereques.html
-# see step 3 of the above link, follow each link therein, and note how the managed roles have replaced the previous inline policies that used to be attached to the Control Tower service roles.
-#-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+# see step 3 of the above link, follow each link therein.
+# Note how the managed roles have replaced the previous inline policies that used to be attached to the Control Tower service roles.
+#------------------------------------------------------------------------------------------------------------------------------------
   AWSControlTowerAdmin:
     Type: 'AWS::IAM::Role'
     Properties:

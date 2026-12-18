@@ -254,7 +254,8 @@ Resources:
     Properties:
       ServiceToken: !GetAtt OURegistrationFunction.Arn
       OrganizationalUnitId: !GetAtt InfrastructureOU.Id
-# # We will use CT baseline as an alternative to register the Sandbox OU or any other OU for that matter
+
+# # We will use CT baseline as an alternative to register the Sandbox OU or any other OU for that matter with Control Tower
 # # shown in 03b-baseline/baseline.yaml
 #   RegisterSandboxOU:
 #     Type: Custom::OURegistration
@@ -262,6 +263,7 @@ Resources:
 #     Properties:
 #       ServiceToken: !GetAtt OURegistrationFunction.Arn
 #       OrganizationalUnitId: !GetAtt SandboxOU.Id
+
   RegisterLabOU:
     Type: Custom::OURegistration
     DependsOn: OURegistrationFunction

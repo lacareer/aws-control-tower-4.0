@@ -2,6 +2,9 @@ AWSTemplateFormatVersion: '2010-09-09'
 Description: >
   #########################################################################################################################################
   # Enable AWSControlTowerBaseline on the Sandbox OU
+
+  # https://docs.aws.amazon.com/controltower/latest/userguide/types-of-baselines.html
+  # https://docs.aws.amazon.com/controltower/latest/userguide/table-of-baselines.html
   #
   # This is the CloudFormation equivalent of "Register OU" instead of using custom resource in organizational-units.yaml or the console.
   # It applies:

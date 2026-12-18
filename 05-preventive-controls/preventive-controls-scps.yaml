@@ -5,6 +5,14 @@ Description: >
   Covers: deny root usage, region restriction, deny leaving org, protect
   guardrail resources, and more.
 
+  ✅How SCPs work with Allow
+  AWS Organizations attaches an AWS managed SCP named FullAWSAccess to every root, OU and account when it's created. This policy allows all services and actions. 
+  For a permission to be allowed for a specific account, there must be an explicit Allow statement at every level from the root through each OU in the direct path to the account (including the target account itself). 
+  This is why when you enable SCPs, AWS Organizations attaches an AWS managed SCP policy named FullAWSAccess which allows all services and actions. 
+  If this policy is removed and not replaced at any level of the organization, all OUs and accounts under that level would be blocked from taking any actions.
+  See link below for more doc details:
+  https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps_evaluation.html
+
 ###############################################################################
 # PARAMETERS
 ###############################################################################

@@ -147,7 +147,8 @@ Resources:
             loggingBucket: !Ref LoggingBucketRetentionDays
             accessLoggingBucket: !Ref AccessLoggingBucketRetentionDays
             kmsKeyArn: !GetAtt LoggingKMSKey.Arn
-        ## 2. same as centralizedLogging/config properties above but with a custom s3 bucket. Make sure to create the Centralized/Access Logging bucket and KMS key when you add it.
+        ## 2. same as centralizedLogging andconfig properties above but with a custom s3 bucket. 
+        ## Make sure to create the Centralized/Access Logging bucket and KMS key when you add it.
         # ## Note that it is either 1 or 2 and not both.
         # centralizedLogging:
         #   enabled: !Ref CentralizedLoggingEnabled
