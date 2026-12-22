@@ -219,8 +219,7 @@ Resources:
             Action: 'sts:AssumeRole'
       Path: '/service-role/'
       ManagedPolicyArns:
-        - !Sub >-
-          arn:${AWS::Partition}:iam::aws:policy/service-role/AWSControlTowerServiceRolePolicy
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSControlTowerServiceRolePolicy
 
   # inline policy that is attached to the respective role above using the role property
   AWSControlTowerAdminPolicy:
@@ -249,8 +248,7 @@ Resources:
             Action: 'sts:AssumeRole'
       Path: '/service-role/'
       ManagedPolicyArns:
-        - !Sub >-
-          arn:${AWS::Partition}:iam::aws:policy/service-role/AWSControlTowerCloudTrailRolePolicy      
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSControlTowerCloudTrailRolePolicy
 
   # inline policy that is attached to the respective role above using the role property
   AWSControlTowerCloudTrailRolePolicy:
