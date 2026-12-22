@@ -7,7 +7,7 @@ Parameters:
   LoggingAccountEmail:
     Type: String
     Description: The email Id for centralized logging account
-    Default: ""
+    Default: "+log@outlook.com"
 
   LoggingAccountName:
     Type: String
@@ -17,7 +17,7 @@ Parameters:
   AuditAccountEmail:
     Type: String
     Description: The email Id for security roles account
-    Default: ""
+    Default: "+audit@outlook.com"
 
   AuditAccountName:
     Type: String
@@ -27,7 +27,7 @@ Parameters:
   CentralBackupAccountEmail:
     Type: String
     Description: Email for the Central Backup account
-    Default: ""
+    Default: "+backup@outlook.com"
 
   CentralBackupAccountName:
     Type: String
@@ -37,7 +37,7 @@ Parameters:
   BackupAdminAccountEmail:
     Type: String
     Description: Email for the Backup Administrator (delegated admin) account
-    Default: ""
+    Default: "+backupadmin@outlook.com"
 
   BackupAdminAccountName:
     Type: String
